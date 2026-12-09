@@ -1,0 +1,20 @@
+You are executing a deterministic, phased build of the "Ranarama Remake" in Python 3.12+ using pygame-ce and pytest, following SPEC.md in the workspace root.
+
+Delegate work sequentially across Architect/Planner, Coder, and Debugger roles, enforcing strict verification gates after every phase:
+
+PHASE 1 - SCAFFOLD & CORE DATA/MATH:
+1. Verify the directory structure (`data/`, `src/core/`, `src/systems/`, `src/render/`, `tests/`, `scripts/`) and `pyproject.toml`.
+2. Verify `data/spells.json` (all 32 spells across 8 tiers and 4 categories), `data/enemies.json`, and `data/levels.json`.
+3. Verify `src/core/data_loader.py`, `src/core/energy_system.py`, `src/core/dungeon_gen.py`, and `src/core/save_system.py`.
+4. Strict architectural rule: modules in `src/core/` and `src/systems/` MUST NOT import `pygame`.
+5. Gate 1: Run `pytest tests/test_dungeon_gen.py tests/test_energy_and_glyphs.py tests/test_save_system.py`. Fix any errors before proceeding.
+
+PHASE 2 - SYSTEMS & COMBAT SIMULATION:
+1. Verify `src/systems/ritual_combat.py` (RANARAMA anagram scramble/swap state machine and 4-rune corner scatter) and `src/systems/combat_sim.py` (8-way room movement, door transitions, projectile collisions, spawner nests, rune TTL decay, and weapon lockout while uncollected runes are in the room).
+2. Verify `src/systems/glyph_system.py` (Sorcery rune crafting, Power room blast, Seeing automap, Travel level hopping, and active Effect spell execution).
+3. Gate 2: Run `pytest tests/test_ritual_and_combat.py tests/test_energy_and_glyphs.py` and confirm 100% pass.
+
+PHASE 3 - PROCEDURAL GRAPHICS, SYNTH AUDIO & PYGAME APP:
+1. Verify `src/render/sprite_factory.py` (cached ASCII pixel-art surfaces and procedural glyphs) and `src/render/sound_synth.py` (numpy PCM retro synth SFX with headless fallback).
+2. Verify `src/render/hud_renderer.py`, `src/render/overlay_renderer.py`, `src/render/game_app.py` (including Title Screen with seed input, Explore, Ritual Combat, Glyph overlays, Victory Screen, and Game Over), and `main.py`.
+3. Gate 3: Run `SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy pytest -v` and `ruff check src tests`. Resolve every failure or lint warning until the entire suite passes cleanly.

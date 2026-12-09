@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "minions": {
+    "skull": {
+      "name": "Cursed Skull",
+      "base_hp": 22.0,
+      "base_damage": 12.0,
+      "base_speed": 58.0,
+      "score": 25
+    },
+    "blob": {
+      "name": "Bog Slime",
+      "base_hp": 34.0,
+      "base_damage": 16.0,
+      "base_speed": 42.0,
+      "score": 35
+    },
+    "blade": {
+      "name": "Whirling Disc",
+      "base_hp": 18.0,
+      "base_damage": 22.0,
+      "base_speed": 78.0,
+      "is_blade": true,
+      "score": 45
+    }
+  },
+  "warlocks": [
+    { "tier": 1, "title": "Acolyte Warlock", "scramble_swaps": 3, "ritual_duration": 22.0, "score": 500 },
+    { "tier": 2, "title": "Coven Warlock", "scramble_swaps": 4, "ritual_duration": 20.5, "score": 750 },
+    { "tier": 3, "title": "Hexmaster", "scramble_swaps": 5, "ritual_duration": 19.0, "score": 1000 },
+    { "tier": 4, "title": "Runesmith", "scramble_swaps": 6, "ritual_duration": 17.5, "score": 1500 },
+    { "tier": 5, "title": "Nether Weaver", "scramble_swaps": 7, "ritual_duration": 16.0, "score": 2000 },
+    { "tier": 6, "title": "Ley Sovereign", "scramble_swaps": 8, "ritual_duration": 14.5, "score": 2750 },
+    { "tier": 7, "title": "Entropy Lord", "scramble_swaps": 10, "ritual_duration": 13.0, "score": 3500 },
+    { "tier": 8, "title": "Arch-Sorcerer", "scramble_swaps": 12, "ritual_duration": 11.5, "score": 5000 }
+  ]
+}

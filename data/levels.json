@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "levels": [
+    { "level_index": 0, "name": "Upper Vaults", "grid_w": 5, "grid_h": 5, "warlocks": 2 },
+    { "level_index": 1, "name": "Sunken Cloister", "grid_w": 5, "grid_h": 6, "warlocks": 3 },
+    { "level_index": 2, "name": "Alchemical Pits", "grid_w": 6, "grid_h": 6, "warlocks": 4 },
+    { "level_index": 3, "name": "Runic Catacombs", "grid_w": 6, "grid_h": 6, "warlocks": 5 },
+    { "level_index": 4, "name": "Leyline Caverns", "grid_w": 6, "grid_h": 7, "warlocks": 6 },
+    { "level_index": 5, "name": "Obsidian Keep", "grid_w": 7, "grid_h": 7, "warlocks": 7 },
+    { "level_index": 6, "name": "Entropy Sanctum", "grid_w": 7, "grid_h": 7, "warlocks": 8 },
+    { "level_index": 7, "name": "Heart of Sorcery", "grid_w": 8, "grid_h": 8, "warlocks": 9 }
+  ]
+}
