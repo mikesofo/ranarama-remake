@@ -58,6 +58,35 @@ _HERALDIC_COLORS: dict[str, tuple[tuple[int, int, int], tuple[int, int, int]]] =
     "emerald": ((28, 132, 78), (16, 82, 48)),
 }
 
+# Ambient / additive lighting palette (render-only; consumed by game_app).
+AMBIENT_INDIGO: tuple[int, int, int] = (24, 18, 48)
+AMBIENT_MAX_ALPHA: int = 150
+LIGHT_WARM: tuple[int, int, int] = (255, 168, 72)
+LIGHT_POOL_RADII: dict[str, int] = {
+    "player": 36,
+    "sconce": 22,
+    "brazier": 30,
+    "glyph": 20,
+    "projectile": 16,
+}
+
+# Ritual duel geometry in absolute 640x360 screen coordinates.
+RITUAL_MERVYN_HAND: tuple[int, int] = (188, 150)
+RITUAL_WARLOCK_STAFF: tuple[int, int] = (452, 148)
+RITUAL_CLASH_BASE: tuple[int, int] = (320, 149)
+RITUAL_BEAM_RECT: pygame.Rect = pygame.Rect(40, 88, 560, 128)
+
+_RITUAL_TIER_COLORS: tuple[tuple[int, int, int], ...] = (
+    (96, 232, 120),
+    (72, 224, 248),
+    (128, 160, 255),
+    (248, 128, 32),
+    (248, 224, 56),
+    (232, 64, 232),
+    (255, 64, 80),
+    (255, 255, 255),
+)
+
 def _center_grid(rows: list[str], width: int = 24, height: int = 24) -> list[str]:
     """Pad short ASCII rows and rows-count out to a fixed ``width`` x ``height``."""
     out: list[str] = []
@@ -88,7 +117,7 @@ _FROG_BODY = [
     "..KGGGGGGGGGGGGGGGGGGK..",
     "..KggGGGGGGGGGGGGGGggK..",
     "...KggggggggggggggggK...",
-    "...KGGGGGGGGGGGGGGGGK...",
+    "...KGpYYYYYYYYYYYYpGK...",
     "..KGGKGGGGGGGGGGGGKGGK..",
     "..KGGK.KKKKKKKKKK.KGGK..",
     "..KKK..KGGGGGGGGGK.KKK..",
@@ -1126,7 +1155,7 @@ class SpriteFactory:
                         break
                     pygame.draw.rect(surf, color, pygame.Rect(bx, shelf_y + 8 - bh, bw, bh))
                     bx += bw + 1
-            self._cache[key] = surf
+            self._cache[key] = self._finish_entity(surf)
         return self._cache[key]
 
     def build_pedestal(self, kind: str = "gargoyle") -> pygame.Surface:
@@ -1171,7 +1200,7 @@ class SpriteFactory:
             cx = w // 2
             pygame.draw.line(surf, _GOLD, (cx, 4), (cx, h - 5), 2)
             pygame.draw.line(surf, _GOLD, (5, 8), (w - 6, 8), 2)
-            self._cache[key] = surf
+            self._cache[key] = self._finish_entity(surf)
         return self._cache[key]
 
     def build_crest(self, kind: str = "gold") -> pygame.Surface:
@@ -1187,7 +1216,7 @@ class SpriteFactory:
             pygame.draw.polygon(surf, field, [(cx, 4), (w - 4, cy), (cx, h - 4), (4, cy)])
             pygame.draw.polygon(surf, shade, [(cx, 6), (w - 6, cy), (cx, h - 6), (6, cy)], 1)
             pygame.draw.circle(surf, _GOLD, (cx, cy), 2)
-            self._cache[key] = surf
+            self._cache[key] = self._finish_entity(surf)
         return self._cache[key]
 
     def build_crossed_weapons(self) -> pygame.Surface:
@@ -1206,7 +1235,7 @@ class SpriteFactory:
                 pygame.draw.line(surf, steel_lo, (x0, y0 + 1), (x1, y1 + 1), 1)
                 pygame.draw.line(surf, hilt, (x0, y0), (x0 + (3 if not flip else -3), y0 + 3), 3)
             pygame.draw.circle(surf, _GOLD, (w // 2, h // 2), 2)
-            self._cache[key] = surf
+            self._cache[key] = self._finish_entity(surf)
         return self._cache[key]
 
     def build_window(self, kind: str = "glass", frame: int = 0) -> pygame.Surface:
@@ -1258,7 +1287,7 @@ class SpriteFactory:
                 pygame.draw.circle(surf, (144, 248, 160), (bx, max(3, by)), 1)
             pygame.draw.line(surf, iron, (6, h - 2), (4, h - 1), 2)
             pygame.draw.line(surf, iron, (w - 7, h - 2), (w - 5, h - 1), 2)
-            self._cache[key] = surf
+            self._cache[key] = self._finish_entity(surf)
         return self._cache[key]
 
     def build_weapon_rack(self) -> pygame.Surface:
@@ -1283,7 +1312,7 @@ class SpriteFactory:
                     pygame.draw.polygon(
                         surf, steel, [(sx - 3, 4), (sx + 3, 4), (sx + 2, 8), (sx - 2, 8)]
                     )
-            self._cache[key] = surf
+            self._cache[key] = self._finish_entity(surf)
         return self._cache[key]
 
     def build_chest(self) -> pygame.Surface:
@@ -1302,7 +1331,7 @@ class SpriteFactory:
                 pygame.draw.rect(surf, iron, pygame.Rect(bx, 2, 2, h - 4))
             pygame.draw.rect(surf, iron, pygame.Rect(1, 8, w - 2, 2))
             pygame.draw.rect(surf, _GOLD, pygame.Rect(w // 2 - 2, 9, 4, 4))
-            self._cache[key] = surf
+            self._cache[key] = self._finish_entity(surf)
         return self._cache[key]
 
     def build_gargoyle(self) -> pygame.Surface:
@@ -1321,7 +1350,7 @@ class SpriteFactory:
             pygame.draw.ellipse(surf, stone_hi, pygame.Rect(7, 2, w - 14, 8))
             pygame.draw.circle(surf, (236, 84, 48), (8, 6), 1)
             pygame.draw.circle(surf, (236, 84, 48), (w - 9, 6), 1)
-            self._cache[key] = surf
+            self._cache[key] = self._finish_entity(surf)
         return self._cache[key]
 
     def build_torch_flame(self, frame: int) -> pygame.Surface:
@@ -1456,18 +1485,22 @@ class SpriteFactory:
                     pygame.draw.rect(
                         surf, (40, 42, 52, 255), pygame.Rect(px + 10, cy, 24, 36), 1
                     )
-            # Arched recesses between pillars.
-            for ax in (150, 320, 490):
-                arch = pygame.Rect(ax - 46, 60, 92, 110)
-                pygame.draw.rect(surf, (10, 12, 18, 255), arch, border_radius=40)
-                pygame.draw.rect(
-                    surf, (46, 48, 58, 255), arch, 3, border_radius=40
-                )
-            # Brazier niches.
+            # Beveled Gothic alcoves filled with arcane stained glass.
+            alcove_w, alcove_h = 92, 120
+            for ax in (int(w * 0.234), int(w * 0.5), int(w * 0.766)):
+                glass_phase = (ax // 80) % 4
+                alcove = self.build_alcove(alcove_w, alcove_h, glass_phase)
+                surf.blit(alcove, alcove.get_rect(midtop=(ax, int(h * 0.155))))
+            # Brazier niches: recessed arch with a warm ember bed for variance.
             for bx in (96, 224, 416, 544):
+                niche = pygame.Rect(bx - 14, floor_y - 30, 28, 26)
+                pygame.draw.rect(surf, (10, 12, 18, 255), niche, border_radius=6)
+                pygame.draw.rect(surf, (46, 48, 58, 255), niche, 2, border_radius=6)
                 pygame.draw.rect(
-                    surf, (8, 10, 16, 255), pygame.Rect(bx - 12, floor_y - 26, 24, 22)
+                    surf, (26, 20, 18, 255), pygame.Rect(niche.x + 4, niche.bottom - 7, 20, 5)
                 )
+                pygame.draw.circle(surf, (232, 96, 32), (niche.centerx, niche.bottom - 6), 2)
+                pygame.draw.circle(surf, (250, 210, 90), (niche.centerx - 3, niche.bottom - 7), 1)
             # Floor flagstones.
             pygame.draw.rect(surf, (22, 24, 32, 255), pygame.Rect(0, floor_y, w, h - floor_y))
             for fy in range(floor_y, h, 26):
@@ -1545,40 +1578,57 @@ class SpriteFactory:
         if key not in self._cache:
             w, h = 36, 42
             surf = pygame.Surface((w, h), flags=pygame.SRCALPHA)
-            base = (52, 44, 22) if locked else (28, 32, 44)
+            base = (54, 46, 26) if locked else (30, 34, 46)
             pygame.draw.rect(surf, (*base, 255), pygame.Rect(0, 0, w, h), border_radius=7)
-            pygame.draw.rect(surf, (58, 64, 80, 255), pygame.Rect(0, 0, w, h), 2, border_radius=7)
-            pygame.draw.rect(surf, (18, 22, 32, 255), pygame.Rect(4, 4, w - 8, h - 8), border_radius=5)
-            if locked:
-                pygame.draw.rect(surf, (248, 216, 64, 60), pygame.Rect(2, 2, w - 4, h - 4), border_radius=7)
-                pygame.draw.rect(
-                    surf, (248, 216, 64, 200), pygame.Rect(0, 0, w, h), 1 + idx % 2, border_radius=7
-                )
+            pygame.draw.rect(surf, (74, 82, 100, 255), pygame.Rect(0, 0, w, h), 2, border_radius=7)
+            # Recessed stone face (a clean slab, no inner diamond outline).
+            face = (22, 26, 38, 255)
+            pygame.draw.rect(surf, face, pygame.Rect(4, 4, w - 8, h - 8), border_radius=5)
+            pygame.draw.line(surf, (96, 104, 126, 255), (5, 5), (w - 6, 5))
+            pygame.draw.line(surf, (58, 66, 84, 255), (5, 5), (5, h - 6))
+            pygame.draw.line(surf, (40, 46, 60, 255), (w - 6, 5), (w - 6, h - 6))
+            pygame.draw.line(surf, (12, 14, 20, 255), (5, h - 6), (w - 6, h - 6))
             if cursor:
-                pygame.draw.rect(surf, (72, 232, 232, 220), pygame.Rect(0, 0, w, h), 2, border_radius=7)
+                pygame.draw.rect(surf, (72, 232, 232, 235), pygame.Rect(0, 0, w, h), 2, border_radius=7)
             if selected:
-                pygame.draw.rect(surf, (248, 120, 160, 230), pygame.Rect(2, 2, w - 4, h - 4), 2, border_radius=6)
-            mx, my = w // 2, h // 2
-            plate = [(mx, my - 11), (mx + 10, my), (mx, my + 11), (mx - 10, my)]
-            pygame.draw.polygon(surf, (30, 34, 48, 255), plate)
+                pygame.draw.rect(
+                    surf, (248, 120, 160, 235), pygame.Rect(1, 1, w - 2, h - 2), 2, border_radius=6
+                )
+            if locked:
+                # Emerald/gold aural glow plus sparkling corner pixels.
+                pygame.draw.rect(
+                    surf, (72, 232, 132, 90), pygame.Rect(1, 1, w - 2, h - 2), 3, border_radius=7
+                )
+                pygame.draw.rect(
+                    surf, (248, 216, 64, 230), pygame.Rect(0, 0, w, h), 1 + idx % 2, border_radius=7
+                )
+                for cx_, cy_ in ((3, 3), (w - 4, 3), (3, h - 4), (w - 4, h - 4)):
+                    pygame.draw.circle(surf, (255, 248, 200, 255), (cx_, cy_), 1 + idx % 2)
             rune_col = (
                 (248, 216, 64)
                 if locked
-                else ((232, 236, 248) if (selected or cursor) else (176, 184, 204))
+                else ((236, 240, 250) if (selected or cursor) else (190, 198, 218))
             )
-            pygame.draw.polygon(surf, (*rune_col, 220), plate, 1)
             if not pygame.font.get_init():
                 pygame.font.init()
             font = pygame.font.SysFont("monospace", 18, bold=True)
+            shadow = font.render(ch, True, (8, 8, 14))
             glyph = font.render(ch, True, rune_col)
-            surf.blit(glyph, glyph.get_rect(center=(mx, my)))
+            gr = glyph.get_rect(center=(w // 2, h // 2))
+            surf.blit(shadow, (gr.x + 1, gr.y + 2))
+            surf.blit(glyph, gr)
             self._cache[key] = surf
         return self._cache[key]
 
     def build_ritual_beam(
         self, progress: float, time_ratio: float, frame: int = 0
     ) -> pygame.Surface:
-        """A horizontal arcane beam; colour/intensity shift with progress and time."""
+        """A multi-layer jagged arcane bolt spanning the ``RITUAL_BEAM_RECT`` band.
+
+        Mervyn's cyan/gold plasma and the Warlock's crimson/violet plasma meet
+        near the clash point; colour and intensity shift with time and progress.
+        The 3-argument call remains compatible with the previous beam sprite.
+        """
         progress = max(0.0, min(1.0, float(progress)))
         time_ratio = max(0.0, min(1.0, float(time_ratio)))
         qp = round(progress * 16)
@@ -1586,24 +1636,33 @@ class SpriteFactory:
         idx = frame % 4
         key = (f"ritual_beam_{qp}_{qt}_{idx}", 1)
         if key not in self._cache:
-            w, h = 150, 40
-            surf = pygame.Surface((w, h), flags=pygame.SRCALPHA)
-            cy = h // 2
-            base = (96 + int(152 * progress), 232 - int(16 * progress), 232 - int(168 * progress))
-            if time_ratio < 0.3:
-                base = (232, 64, 80)
-            intensity = 100 + int(140 * progress)
-            for i in range(3):
-                y = cy + (i - 1) * 7 + int(math.sin(idx * 1.3 + i) * 2)
-                alpha = max(40, intensity - i * 30)
-                pygame.draw.line(surf, (*base, alpha), (10, y), (w - 10, y), 2)
-            pygame.draw.line(
-                surf, (255, 255, 255, min(255, intensity + 40)), (14, cy), (w - 14, cy), 1
-            )
-            for i in range(5):
-                sx = 20 + (i * 29 + idx * 11) % (w - 40)
-                sy = cy + ((i * 13 + idx * 7) % (h - 12)) - (h - 12) // 2
-                pygame.draw.circle(surf, (*base, 220), (sx, sy), 1 + i % 2)
+            rect = RITUAL_BEAM_RECT
+            surf = pygame.Surface((rect.width, rect.height), flags=pygame.SRCALPHA)
+            spine_abs = self.ritual_beam_geometry(progress, idx)
+            spine = [(x - rect.left, y - rect.top) for x, y in spine_abs]
+            clash_x = self.ritual_clash_point(progress)[0] - rect.left
+            low = time_ratio < 0.3
+            # (colour, width, alpha) per layer: glow, mid, white-hot core.
+            left_layers = [
+                ((40, 120, 255), 8, 55),
+                ((96, 232, 232), 4, 150),
+                ((255, 248, 190), 1, 210),
+            ]
+            right_layers = [
+                ((150, 40, 220), 8, 55),
+                ((232, 64, 96), 4, 150),
+                ((255, 210, 240), 1, 210),
+            ]
+            for li, (lcolor, width, alpha) in enumerate(left_layers):
+                rcolor = right_layers[li][0]
+                for i in range(len(spine) - 1):
+                    x0, y0 = spine[i]
+                    x1, y1 = spine[i + 1]
+                    midx = (x0 + x1) / 2.0
+                    color = rcolor if midx > clash_x else lcolor
+                    if low:
+                        color = (232, 64, 80)
+                    pygame.draw.line(surf, (*color, alpha), (x0, y0), (x1, y1), width)
             self._cache[key] = surf
         return self._cache[key]
 
@@ -1616,8 +1675,8 @@ class SpriteFactory:
         if key not in self._cache:
             w, h = 320, 16
             surf = pygame.Surface((w, h), flags=pygame.SRCALPHA)
-            pygame.draw.rect(surf, (30, 26, 38, 255), pygame.Rect(0, 0, w, h), border_radius=5)
-            fill = int((w - 4) * ratio)
+            pygame.draw.rect(surf, (26, 22, 34, 255), pygame.Rect(0, 0, w, h), border_radius=4)
+            fill = int((w - 6) * ratio)
             if fill > 0:
                 if ratio < 0.3:
                     pulse = 10 + (ph % 4) * 10
@@ -1625,13 +1684,23 @@ class SpriteFactory:
                 else:
                     color = (248, 216, 64)
                 pygame.draw.rect(
-                    surf, (*color, 255), pygame.Rect(2, 2, fill, h - 4), border_radius=3
+                    surf, (*color, 255), pygame.Rect(3, 3, fill, h - 6), border_radius=2
                 )
-                pygame.draw.line(surf, (255, 255, 255, 140), (3, 3), (2 + fill, 3))
-            pygame.draw.rect(surf, (210, 214, 228, 255), pygame.Rect(0, 0, w, h), 1, border_radius=5)
+                # Crystal facet: a lit top edge and a translucent inner sheen.
+                pygame.draw.line(surf, (255, 255, 255, 150), (4, 4), (2 + fill, 4))
+                pygame.draw.line(
+                    surf, tuple(int(c * 0.7) for c in color) + (255,), (4, h - 5), (2 + fill, h - 5)
+                )
+            # Segment dividers cut across the fill as recessed crystal joints.
             for seg in range(1, 10):
                 sx = seg * (w // 10)
-                pygame.draw.line(surf, (12, 14, 20, 200), (sx, 2), (sx, h - 3), 1)
+                pygame.draw.line(surf, (12, 14, 20, 220), (sx, 2), (sx, h - 3), 1)
+            # Beveled metallic frame.
+            pygame.draw.rect(surf, (168, 176, 196, 255), pygame.Rect(0, 0, w, h), 1, border_radius=4)
+            pygame.draw.line(surf, (230, 236, 248, 200), (1, 1), (w - 2, 1))
+            pygame.draw.line(surf, (72, 66, 48, 220), (1, h - 2), (w - 2, h - 2))
+            for cx_ in (0, w - 1):
+                pygame.draw.circle(surf, (196, 160, 64, 255), (cx_, h // 2), 2)
             self._cache[key] = surf
         return self._cache[key]
 
@@ -1652,5 +1721,244 @@ class SpriteFactory:
                     alpha = int(min(1.0, (d - 0.45) / 0.55) * 215)
                     if alpha > 0:
                         surf.set_at((x, y), (0, 0, 0, alpha))
+            self._cache[key] = surf
+        return self._cache[key]
+
+    # ---- Ambient & additive lighting (render-only, consumed by game_app) ----
+
+    def build_ambient_overlay(self, w: int, h: int) -> pygame.Surface:
+        """An SRCALPHA indigo wash: clear centre, dark corners for moody depth."""
+        w = max(1, int(w))
+        h = max(1, int(h))
+        key = (f"ambient_{w}x{h}", 1)
+        if key not in self._cache:
+            surf = pygame.Surface((w, h), flags=pygame.SRCALPHA)
+            surf.fill((0, 0, 0, 0))
+            cx, cy = w / 2.0, h / 2.0
+            maxd = math.hypot(cx, cy) or 1.0
+            r, g, b = AMBIENT_INDIGO
+            base = 30
+            span = max(0, AMBIENT_MAX_ALPHA - base)
+            for y in range(h):
+                for x in range(w):
+                    d = math.hypot(x - cx, y - cy) / maxd
+                    ramp = max(0.0, min(1.0, (d - 0.30) / 0.70))
+                    surf.set_at((x, y), (r, g, b, base + int(span * ramp)))
+            self._cache[key] = surf
+        return self._cache[key]
+
+    def build_light_pool(
+        self,
+        radius: int,
+        color: tuple[int, int, int] = LIGHT_WARM,
+        intensity: int = 255,
+    ) -> pygame.Surface:
+        """A radial SRCALPHA light pool meant to be blitted with ``BLEND_RGBA_ADD``."""
+        radius = max(1, int(radius))
+        intensity = max(0, min(255, int(intensity)))
+        key = (f"light_pool_{radius}_{color}_{intensity}", 1)
+        if key not in self._cache:
+            surf = pygame.Surface((radius * 2, radius * 2), flags=pygame.SRCALPHA)
+            steps = max(3, radius)
+            for i in range(steps, 0, -1):
+                rr = int(radius * i / steps)
+                if rr <= 0:
+                    continue
+                frac = 1.0 - i / steps
+                alpha = int(intensity * (frac ** 1.2))
+                if alpha <= 0:
+                    continue
+                rgb = tuple(int(c * frac) for c in color)
+                pygame.draw.circle(surf, (*rgb, alpha), (radius, radius), rr)
+            self._cache[key] = surf
+        return self._cache[key]
+
+    # ---- Ritual duel geometry ---------------------------------------------
+
+    def ritual_clash_point(self, progress: float) -> tuple[int, int]:
+        """The clash origin shifted from Mervyn's hand toward the Warlock staff."""
+        p = max(0.0, min(1.0, float(progress)))
+        bx, by = RITUAL_CLASH_BASE
+        tx, ty = RITUAL_WARLOCK_STAFF
+        return (round(bx + (tx - bx) * p), round(by + (ty - by) * p))
+
+    def ritual_beam_geometry(
+        self, progress: float, frame: int = 0
+    ) -> list[tuple[int, int]]:
+        """An ordered, connected spine from Mervyn's hand to the Warlock's staff.
+
+        The spine passes through ``ritual_clash_point(progress)`` and jitters
+        deterministically per ``frame`` so it reads as one jagged bolt.
+        """
+        p = max(0.0, min(1.0, float(progress)))
+        idx = frame % 4
+        ax, ay = RITUAL_MERVYN_HAND
+        bx, by = RITUAL_WARLOCK_STAFF
+        cx, cy = self.ritual_clash_point(p)
+        n = 32
+        span = bx - ax
+        clash_t = (cx - ax) / span if span else 0.5
+        pts: list[tuple[int, int]] = []
+        for i in range(n + 1):
+            t = i / n
+            x = ax + span * t
+            y = ay + (by - ay) * t
+            env = math.sin(math.pi * t)
+            jitter = round(math.sin(i * 1.7 + idx * 1.3) * 5.0 * env)
+            px, py = round(x), round(y + jitter)
+            if i == 0:
+                px, py = ax, ay
+            elif i == n:
+                px, py = bx, by
+            elif abs(t - clash_t) <= 0.5 / n:
+                px, py = cx, cy
+            pts.append((px, py))
+        if (cx, cy) not in pts:
+            insert_at = min(
+                range(len(pts)), key=lambda k: abs((ax + span * (k / n)) - cx)
+            )
+            pts.insert(insert_at, (cx, cy))
+        return pts
+
+    def build_clash_orb(self, progress: float, frame: int = 0) -> pygame.Surface:
+        """A bright, multi-ring clash orb whose hue shifts with progress."""
+        p = max(0.0, min(1.0, float(progress)))
+        idx = frame % 4
+        key = (f"clash_orb_{round(p * 16)}_{idx}", 1)
+        if key not in self._cache:
+            size = 56
+            c = size // 2
+            surf = pygame.Surface((size, size), flags=pygame.SRCALPHA)
+            core = (int(96 + 140 * p), int(232 - 60 * p), 255)
+            for rr, alpha in ((24, 45), (18, 80), (12, 130), (7, 200), (4, 255)):
+                pygame.draw.circle(surf, (*core, alpha), (c, c), rr)
+            pygame.draw.circle(surf, (255, 255, 255, 255), (c, c), 3)
+            for s in range(6):
+                ang = math.tau * s / 6 + idx * 0.4
+                sx = c + int(math.cos(ang) * 14)
+                sy = c + int(math.sin(ang) * 14)
+                pygame.draw.circle(surf, (255, 240, 180, 220), (sx, sy), 1)
+            self._cache[key] = surf
+        return self._cache[key]
+
+    def build_ritual_combatant(
+        self, kind: str, tier: int, facing: str, frame: int
+    ) -> pygame.Surface:
+        """A large (~3x) duel combatant: Mervyn's cast arm or the Warlock's staff."""
+        idx = frame % 4
+        key = (f"ritual_combatant_{kind}_{tier}_{facing}_{idx}", 1)
+        if key not in self._cache:
+            w, h = 90, 96
+            surf = pygame.Surface((w, h), flags=pygame.SRCALPHA)
+            if kind == "warlock":
+                frames = self.get_warlock_frames(tier)
+                base = pygame.transform.scale(frames[idx % len(frames)], (72, 72))
+                surf.blit(base, ((w - 72) // 2, h - 72))
+                tier_col = _RITUAL_TIER_COLORS[(max(1, tier) - 1) % len(_RITUAL_TIER_COLORS)]
+                # Staff reaching up-left toward the clash.
+                pygame.draw.line(surf, (92, 70, 120), (46, 48), (7, 4), 3)
+                pygame.draw.circle(surf, tier_col, (7, 4), 5)
+                pygame.draw.circle(surf, (255, 255, 255), (7, 4), 2)
+                pygame.draw.circle(surf, tier_col, (46 + idx * 2, 40), 2)
+            else:
+                frames = self.get_player_frames(facing=facing or "E")
+                base = pygame.transform.scale(frames[idx % len(frames)], (72, 72))
+                surf.blit(base, ((w - 72) // 2, h - 72))
+                # Outstretched casting arm reaching up-right toward the clash.
+                pygame.draw.line(surf, (72, 200, 120), (52, 42), (83, 2), 3)
+                pygame.draw.line(surf, (32, 136, 64), (52, 44), (83, 4), 1)
+                pygame.draw.circle(surf, (248, 216, 56), (83, 2), 3)
+                pygame.draw.circle(surf, (255, 255, 220), (83, 2), 1)
+                pygame.draw.circle(surf, (120, 255, 160, 160), (52 + idx * 2, 38), 1)
+            self._cache[key] = surf
+        return self._cache[key]
+
+    def build_ritual_brazier(self, frame: int = 0) -> pygame.Surface:
+        """An iron tripod brazier with a flickering three-frame flame."""
+        idx = frame % 3
+        key = (f"ritual_brazier_{idx}", 1)
+        if key not in self._cache:
+            w, h = 32, 46
+            surf = pygame.Surface((w, h), flags=pygame.SRCALPHA)
+            iron = (46, 44, 52)
+            iron_hi = (104, 104, 118)
+            ember = (232, 96, 32)
+            pygame.draw.line(surf, iron, (16, 30), (5, h - 2), 3)
+            pygame.draw.line(surf, iron, (16, 30), (27, h - 2), 3)
+            pygame.draw.line(surf, iron, (16, 30), (16, h - 2), 3)
+            pygame.draw.rect(surf, iron, pygame.Rect(2, h - 3, 8, 3))
+            pygame.draw.rect(surf, iron, pygame.Rect(w - 10, h - 3, 8, 3))
+            pygame.draw.rect(surf, iron, pygame.Rect(12, h - 3, 8, 3))
+            pygame.draw.polygon(surf, iron, [(4, 20), (28, 20), (24, 32), (8, 32)])
+            pygame.draw.line(surf, iron_hi, (4, 20), (28, 20))
+            pygame.draw.line(surf, ember, (8, 22), (24, 22), 2)
+            flame = self._flame(idx, 20, 9)
+            surf.blit(flame, flame.get_rect(midbottom=(16, 22)))
+            self._cache[key] = surf
+        return self._cache[key]
+
+    def build_alcove(self, w: int, h: int, glass_phase: int = 0) -> pygame.Surface:
+        """A beveled Gothic arch framing arcane stained glass on a starfield."""
+        w = max(16, int(w))
+        h = max(16, int(h))
+        ph = int(glass_phase) % 4
+        key = (f"alcove_{w}x{h}_{ph}", 1)
+        if key not in self._cache:
+            surf = pygame.Surface((w, h), flags=pygame.SRCALPHA)
+            radius = max(6, h // 4)
+            pygame.draw.rect(surf, (58, 66, 84, 255), pygame.Rect(0, 0, w, h), border_radius=radius)
+            pygame.draw.rect(surf, (98, 108, 130, 255), pygame.Rect(0, 0, w, h), 2, border_radius=radius)
+            inner = pygame.Rect(6, 6, w - 12, h - 12)
+            pygame.draw.rect(
+                surf, (14, 16, 24, 255), inner, border_radius=max(4, h // 5)
+            )
+            palettes = (
+                ((72, 224, 248), (96, 232, 120), (248, 216, 64)),
+                ((232, 96, 232), (96, 160, 248), (248, 216, 64)),
+                ((96, 232, 120), (248, 140, 96), (180, 150, 240)),
+                ((248, 120, 96), (72, 224, 248), (232, 236, 248)),
+            )
+            cols = palettes[ph]
+            panel_w = max(4, (inner.width - 6) // 3)
+            for i in range(3):
+                px = inner.x + 2 + i * (panel_w + 1)
+                panel = pygame.Rect(px, inner.y + 2, panel_w, inner.height - 4)
+                if panel.right > inner.right - 1:
+                    panel.width = max(1, inner.right - 1 - panel.x)
+                pygame.draw.rect(surf, (*cols[i % len(cols)], 255), panel)
+                pygame.draw.line(
+                    surf, (10, 12, 18, 255), (panel.centerx, panel.y), (panel.centerx, panel.bottom), 1
+                )
+            # Deterministic star / mist specks over the glass.
+            v = 17 + ph * 7
+            for _ in range(16):
+                v = (v * 1103515245 + 12345) & 0x7FFFFFFF
+                sx = inner.x + 2 + v % max(1, inner.width - 4)
+                v = (v * 1103515245 + 12345) & 0x7FFFFFFF
+                sy = inner.y + 2 + v % max(1, inner.height - 4)
+                surf.set_at((sx, sy), (255, 255, 240, 235))
+            pygame.draw.arc(surf, (140, 150, 172, 255), pygame.Rect(4, 4, w - 8, h - 8), 0, math.pi, 2)
+            self._cache[key] = surf
+        return self._cache[key]
+
+    def build_ritual_header(self, w: int, h: int) -> pygame.Surface:
+        """An ornate slate-and-gold plaque; the overlay draws the title text."""
+        w = max(32, int(w))
+        h = max(12, int(h))
+        key = (f"ritual_header_{w}x{h}", 1)
+        if key not in self._cache:
+            surf = pygame.Surface((w, h), flags=pygame.SRCALPHA)
+            pygame.draw.rect(surf, (20, 22, 34, 255), pygame.Rect(0, 0, w, h), border_radius=5)
+            pygame.draw.rect(surf, (64, 74, 92, 255), pygame.Rect(0, 0, w, h), 2, border_radius=5)
+            pygame.draw.rect(
+                surf, (*_GOLD, 255), pygame.Rect(3, 3, w - 6, h - 6), 1, border_radius=4
+            )
+            pygame.draw.line(surf, (150, 160, 182, 255), (4, 4), (w - 5, 4))
+            for cx_ in (6, w - 7):
+                pygame.draw.polygon(
+                    surf, (*_GOLD, 255),
+                    [(cx_, 5), (cx_ + 4, h // 2), (cx_, h - 6), (cx_ - 4, h // 2)],
+                )
+                pygame.draw.circle(surf, (250, 240, 190, 255), (cx_, h // 2), 1)
             self._cache[key] = surf
         return self._cache[key]

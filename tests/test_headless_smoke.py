@@ -502,3 +502,135 @@ def test_ritual_backdrop_covers_screen_and_footer_band(monkeypatch) -> None:
     for _, left, bottom in surfaces:
         assert left >= 0 and bottom <= 360
     pygame.quit()
+
+
+def test_additive_lighting_brightens_and_empty_is_noop() -> None:
+    import hashlib
+
+    from src.render.game_app import GameApp
+
+    def _hash(surface: pygame.Surface) -> str:
+        return hashlib.sha256(pygame.image.tobytes(surface, "RGBA")).hexdigest()
+
+    app = GameApp(headless=True)
+    surface = pygame.Surface((64, 64))
+    surface.fill((0, 0, 0, 255))
+
+    before = _hash(surface)
+    app._apply_lighting(surface, [])
+    assert _hash(surface) == before, "empty-source lighting pass must be a no-op"
+
+    app._apply_lighting(surface, [(32, 32, 24, (255, 168, 72))])
+    centre = surface.get_at((32, 32))
+    corner = surface.get_at((0, 0))
+    assert sum(centre[:3]) > 300, "additive pool must brighten the source centre"
+    assert centre.r >= centre.g >= centre.b, "warm firelight should stay warm"
+    assert sum(corner[:3]) == 0, "the pool must not fill the whole surface"
+    pygame.quit()
+
+
+def test_collect_light_sources_has_expected_categories() -> None:
+    from src.render.game_app import GameApp
+
+    app = GameApp(master_seed=1987, headless=True)
+    room = app.current_level.rooms[app.player.room_coord]
+    room.decorations.append(("sconce", 100, 100))
+    room.decorations.append(("brazier", 120, 140))
+
+    sources = app._collect_light_sources(room)
+    assert (int(app.player.x), int(app.player.y), 36, (255, 168, 72)) in sources
+    radii = {s[2] for s in sources}
+    assert 22 in radii, "sconce light source missing"
+    assert 30 in radii, "brazier light source missing"
+    assert sources == app._collect_light_sources(room), "light sources must be deterministic"
+    pygame.quit()
+
+
+def test_player_warlock_and_minion_blit_with_foot_anchor(monkeypatch) -> None:
+    from src.core.dungeon_gen import Minion, Warlock
+    from src.render.game_app import ENTITY_FOOT_OFFSET, GameApp
+
+    calls: list[float] = []
+    orig = GameApp._entity_foot_y
+
+    def spy(self, feet_y):
+        calls.append(feet_y)
+        return orig(self, feet_y)
+
+    monkeypatch.setattr(GameApp, "_entity_foot_y", spy)
+
+    app = GameApp(master_seed=1987, headless=True)
+    room = app.current_level.rooms[app.player.room_coord]
+    room.warlock = Warlock(
+        warlock_id=1,
+        name="Warlock Tier 1",
+        tier=1,
+        x=140.0,
+        y=150.0,
+        scramble_swaps=2,
+        ritual_duration=16.0,
+    )
+    room.minions.append(
+        Minion(
+            minion_id=99,
+            archetype="blade",
+            x=160.0,
+            y=150.0,
+            vx=0.0,
+            vy=0.0,
+            hp=10.0,
+            damage=1.0,
+            speed=1.0,
+        )
+    )
+    app.render()
+    assert app.player.y in calls
+    assert 150.0 in calls
+    assert app._entity_foot_y(100.0) == int(100.0 + ENTITY_FOOT_OFFSET)
+    pygame.quit()
+
+
+def test_ritual_overlay_uses_combatants_beam_orb_and_header(monkeypatch) -> None:
+    from src.render.overlay_renderer import OverlayRenderer
+    from src.render.sprite_factory import SpriteFactory
+
+    pygame.init()
+    counts = {"combatant": 0, "beam": 0, "orb": 0, "shadow": 0}
+    orig_c = SpriteFactory.build_ritual_combatant
+    orig_b = SpriteFactory.build_ritual_beam
+    orig_o = SpriteFactory.build_clash_orb
+    orig_s = SpriteFactory.build_ground_shadow
+
+    def spy_c(self, *a, **k):
+        counts["combatant"] += 1
+        return orig_c(self, *a, **k)
+
+    def spy_b(self, *a, **k):
+        counts["beam"] += 1
+        return orig_b(self, *a, **k)
+
+    def spy_o(self, *a, **k):
+        counts["orb"] += 1
+        return orig_o(self, *a, **k)
+
+    def spy_s(self, *a, **k):
+        counts["shadow"] += 1
+        return orig_s(self, *a, **k)
+
+    monkeypatch.setattr(SpriteFactory, "build_ritual_combatant", spy_c)
+    monkeypatch.setattr(SpriteFactory, "build_ritual_beam", spy_b)
+    monkeypatch.setattr(SpriteFactory, "build_clash_orb", spy_o)
+    monkeypatch.setattr(SpriteFactory, "build_ground_shadow", spy_s)
+
+    overlay = OverlayRenderer()
+    session = _ritual_session(adjacent_only=True)
+    surface = pygame.Surface((640, 360), flags=pygame.SRCALPHA)
+    overlay.draw_ritual(surface, session, SpriteFactory(scale=2), 24)
+
+    assert counts["combatant"] == 2, "both duelists should be drawn at 3x"
+    assert counts["beam"] == 1
+    assert counts["orb"] == 1
+    assert counts["shadow"] >= 2, "each combatant needs a contact shadow"
+    header = overlay._ritual_header_text(session)
+    assert "WARLOCK TIER 2" in header and "NORMAL" in header
+    pygame.quit()

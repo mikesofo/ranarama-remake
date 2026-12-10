@@ -6,6 +6,7 @@ import pygame
 
 from src.core.dungeon_gen import DungeonLevel
 from src.core.energy_system import EnergyLoadoutState, SpellCategory
+from src.render.sprite_factory import RITUAL_BEAM_RECT
 from src.systems.combat_sim import PlayerSimState
 from src.systems.glyph_system import can_craft_spell
 from src.systems.ritual_combat import TARGET_WORD, RitualSession
@@ -26,6 +27,14 @@ class OverlayRenderer:
         for idx in range(len(session.slots)):
             rects.append(pygame.Rect(148 + idx * 44, 258, 36, 42))
         return rects
+
+    @staticmethod
+    def _ritual_mode_label(session: RitualSession) -> str:
+        return "NORMAL" if session.adjacent_only else "EASY"
+
+    def _ritual_header_text(self, session: RitualSession) -> str:
+        tier = getattr(session.warlock, "tier", 1)
+        return f"ARCANE DUEL - WARLOCK TIER {tier} [{self._ritual_mode_label(session)}]"
 
     @staticmethod
     def _ritual_pair_index(session: RitualSession) -> int:
@@ -82,30 +91,40 @@ class OverlayRenderer:
         spark_elapsed = ticks - self._lock_spark_tick
         spark_active = 0 <= spark_elapsed < 16
 
+        # Contact shadows, then the connected multi-layer beam, then the casters.
+        for px in (150, 490):
+            shadow = sprites.build_ground_shadow(72, 16)
+            surface.blit(shadow, shadow.get_rect(center=(px, 244)))
         beam = sprites.build_ritual_beam(progress, time_ratio, frame)
-        surface.blit(beam, beam.get_rect(center=(320, 158)))
+        surface.blit(beam, RITUAL_BEAM_RECT.topleft)
 
-        frog = sprites.get_player_frames(facing="E")[(ticks // 10) % 4]
-        surface.blit(frog, frog.get_rect(midbottom=(150, 238)))
-        warlock = sprites.get_warlock_frames(session.warlock.tier)[(ticks // 10) % 4]
-        surface.blit(warlock, warlock.get_rect(midbottom=(490, 238)))
+        for px, kind, facing in ((150, "mervyn", "E"), (490, "warlock", "W")):
+            caster = sprites.build_ritual_combatant(
+                kind, session.warlock.tier, facing, frame
+            )
+            surface.blit(caster, caster.get_rect(midbottom=(px, 244)))
+
+        clash = sprites.ritual_clash_point(progress)
+        orb = sprites.build_clash_orb(progress, frame)
+        surface.blit(orb, orb.get_rect(center=clash))
 
         for bx in (60, 580):
             halo = sprites.build_glow_halo(18)
             surface.blit(halo, halo.get_rect(center=(bx, 236)))
-            brazier = sprites.build_brazier((ticks // 5 + bx) % 3)
+            brazier = sprites.build_ritual_brazier((ticks // 5 + bx) % 3)
             surface.blit(brazier, brazier.get_rect(midbottom=(bx, 252)))
 
-        banner = pygame.Rect(40, 6, 560, 30)
-        pygame.draw.rect(surface, (18, 18, 30), banner, border_radius=6)
-        pygame.draw.rect(surface, (248, 216, 64), banner, 2, border_radius=6)
-        title = self.font_lg.render(
-            f"ARCANE DUEL - {session.warlock.name.upper()}", True, (248, 216, 64)
-        )
-        surface.blit(title, title.get_rect(center=(320, 21)))
+        header = sprites.build_ritual_header(560, 30)
+        surface.blit(header, (40, 4))
+        title = self.font_lg.render(self._ritual_header_text(session), True, (248, 216, 64))
+        surface.blit(title, title.get_rect(center=(320, 19)))
 
         mana = sprites.build_mana_bar(time_ratio, (ticks // 6) % 8)
-        surface.blit(mana, mana.get_rect(midtop=(320, 44)))
+        surface.blit(mana, mana.get_rect(midtop=(320, 40)))
+        pct = round(time_ratio * 100)
+        secs = math.ceil(session.time_remaining)
+        numeric = self.font_sm.render(f"{pct}% | {secs}s", True, (236, 240, 248))
+        surface.blit(numeric, numeric.get_rect(right=478, y=42))
 
         rects = self._ritual_stone_rects(session)
         for idx, ch in enumerate(session.slots):

@@ -417,3 +417,233 @@ def test_mana_bar_has_segment_dividers() -> None:
     assert mana.get_size() == (320, 16)
     divider_x = 32
     assert mana.get_at((divider_x, 8))[:3] == (12, 14, 20)
+
+
+def _has_color(surf: pygame.Surface, pred) -> bool:
+    w, h = surf.get_size()
+    for y in range(h):
+        for x in range(w):
+            if pred(surf.get_at((x, y))):
+                return True
+    return False
+
+
+def _has_outline_ring(surf: pygame.Surface) -> bool:
+    w, h = surf.get_size()
+    for y in range(h):
+        for x in range(w):
+            px = surf.get_at((x, y))
+            if px.a != 255 or tuple(px[:3]) != (16, 16, 24):
+                continue
+            for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                nx, ny = x + dx, y + dy
+                if 0 <= nx < w and 0 <= ny < h:
+                    q = surf.get_at((nx, ny))
+                    if q.a > 0 and sum(q[:3]) >= 128:
+                        return True
+    return False
+
+
+def test_ambient_overlay_indigo_gradient() -> None:
+    from src.render.sprite_factory import AMBIENT_INDIGO, AMBIENT_MAX_ALPHA
+
+    sf = SpriteFactory(scale=2)
+    ambient = sf.build_ambient_overlay(640, 360)
+    assert ambient.get_flags() & pygame.SRCALPHA
+    assert ambient.get_size() == (640, 360)
+    assert _hash(ambient) == _hash(SpriteFactory(scale=2).build_ambient_overlay(640, 360))
+    corner = ambient.get_at((0, 0))
+    centre = ambient.get_at((320, 180))
+    assert corner.a > centre.a > 0, "centre must clear, corners darken but stay > 0"
+    assert corner.a <= AMBIENT_MAX_ALPHA
+    assert tuple(corner[:3]) == AMBIENT_INDIGO
+
+
+def test_light_pool_is_radial_and_additive_ready() -> None:
+    sf = SpriteFactory(scale=2)
+    pool = sf.build_light_pool(24)
+    assert pool.get_size() == (48, 48)
+    assert pool.get_flags() & pygame.SRCALPHA
+    assert _hash(pool) == _hash(SpriteFactory(scale=2).build_light_pool(24))
+    centre = pool.get_at((24, 24))
+    rim = pool.get_at((0, 0))
+    assert centre.a > 0 and rim.a == 0
+    assert sum(centre[:3]) > sum(rim[:3])
+    assert sf.build_light_pool(10).get_size() == (20, 20)
+    assert _hash(pool) != _hash(sf.build_light_pool(24, intensity=120))
+
+
+def test_decor_props_are_outlined_and_deterministic() -> None:
+    sf = SpriteFactory(scale=2)
+    builders = {
+        "shield": lambda: sf.build_shield("blue"),
+        "crest": sf.build_crest,
+        "crossed_weapons": sf.build_crossed_weapons,
+        "cauldron": lambda: sf.build_cauldron(1),
+        "weapon_rack": sf.build_weapon_rack,
+        "chest": sf.build_chest,
+        "gargoyle": sf.build_gargoyle,
+        "bookshelf": sf.build_bookshelf,
+    }
+    for name, build in builders.items():
+        surf = build()
+        assert _hash(surf) == _hash(build()), f"{name} not deterministic"
+        assert _has_outline_ring(surf), f"{name} lacks an outlined ring"
+
+
+def test_frog_is_polished_with_eyes_back_and_collar() -> None:
+    sf = SpriteFactory(scale=2)
+    frame = sf.get_player_frames(facing="S")[0]
+    palette = {
+        tuple(frame.get_at((x, y))[:3])
+        for y in range(frame.get_height())
+        for x in range(frame.get_width())
+    }
+    assert (248, 216, 56) in palette, "frog needs yellow eyes"
+    assert (16, 16, 24) in palette, "frog needs black eye/border pixels"
+    assert (32, 136, 64) in palette, "frog needs a mottled back (g)"
+    assert (104, 36, 148) in palette, "frog needs a purple collar band (p)"
+
+
+def test_ritual_geometry_is_anchored_connected_and_monotonic() -> None:
+    import itertools
+
+    from src.render.sprite_factory import (
+        RITUAL_CLASH_BASE,
+        RITUAL_MERVYN_HAND,
+        RITUAL_WARLOCK_STAFF,
+    )
+
+    sf = SpriteFactory(scale=2)
+    assert sf.ritual_clash_point(0.0) == RITUAL_CLASH_BASE
+    xs = [sf.ritual_clash_point(p)[0] for p in (0.0, 0.25, 0.5, 0.75, 1.0)]
+    assert xs == sorted(xs), "clash x must be non-decreasing with progress"
+    assert sf.ritual_clash_point(1.0)[0] > sf.ritual_clash_point(0.0)[0]
+    assert sf.ritual_clash_point(1.0)[0] <= RITUAL_WARLOCK_STAFF[0]
+
+    for p in (0.0, 0.5, 1.0):
+        for frame in range(4):
+            spine = sf.ritual_beam_geometry(p, frame)
+            assert spine[0] == RITUAL_MERVYN_HAND
+            assert spine[-1] == RITUAL_WARLOCK_STAFF
+            assert sf.ritual_clash_point(p) in spine
+            for (x0, y0), (x1, y1) in itertools.pairwise(spine):
+                assert abs(x1 - x0) <= 24 and abs(y1 - y0) <= 24
+
+
+def test_ritual_combatants_are_large_and_cast_toward_clash() -> None:
+    sf = SpriteFactory(scale=2)
+    for kind in ("mervyn", "warlock"):
+        frames = [sf.build_ritual_combatant(kind, 3, "E" if kind == "mervyn" else "W", f)
+                  for f in range(4)]
+        for surf in frames:
+            assert surf.get_width() >= 72 and surf.get_height() >= 72
+            assert surf.get_flags() & pygame.SRCALPHA
+        assert len({_hash(s) for s in frames}) >= 2, f"{kind} frames should differ"
+        assert _hash(frames[0]) == _hash(
+            sf.build_ritual_combatant(kind, 3, "E" if kind == "mervyn" else "W", 0)
+        )
+    mervyn = sf.build_ritual_combatant("mervyn", 3, "E", 0)
+    hand = mervyn.get_at((83, 2))
+    assert sum(hand[:3]) > 400, "mervyn's outstretched hand should sit at the anchor"
+    warlock = sf.build_ritual_combatant("warlock", 3, "W", 0)
+    staff = warlock.get_at((7, 4))
+    assert sum(staff[:3]) > 300, "warlock staff tip should glow near the anchor"
+
+
+def test_ritual_beam_has_opposed_layers() -> None:
+    sf = SpriteFactory(scale=2)
+    beam = sf.build_ritual_beam(0.5, 1.0, 0)
+    assert beam.get_flags() & pygame.SRCALPHA
+    assert beam.get_size() == sf.build_ritual_beam(0.0, 0.2, 2).get_size()
+    assert _hash(beam) == _hash(SpriteFactory(scale=2).build_ritual_beam(0.5, 1.0, 0))
+
+    def cyan(p):
+        return p.a > 0 and p.g > 200 and p.b > 200 and p.r < 160
+
+    def violet(p):
+        return p.a > 0 and p.r > 120 and p.b > 150 and p.g < 110
+
+    assert _has_color(beam, cyan), "beam needs a cyan/gold side"
+    assert _has_color(beam, violet), "beam needs a crimson/violet side"
+
+    orb = sf.build_clash_orb(0.5, 0)
+    assert orb.get_flags() & pygame.SRCALPHA
+    assert _hash(orb) == _hash(SpriteFactory(scale=2).build_clash_orb(0.5, 0))
+    assert orb.get_at((orb.get_width() // 2, orb.get_height() // 2))[:3] == (255, 255, 255)
+
+
+def test_alcoves_glass_and_brazier_frames() -> None:
+    sf = SpriteFactory(scale=2)
+    a0 = sf.build_alcove(92, 120, 0)
+    a2 = sf.build_alcove(92, 120, 2)
+    assert a0.get_flags() & pygame.SRCALPHA
+    assert _hash(a0) == _hash(SpriteFactory(scale=2).build_alcove(92, 120, 0))
+    assert _hash(a0) != _hash(a2)
+
+    def colourful(p):
+        return p.a > 0 and (max(p[:3]) - min(p[:3])) > 90
+
+    assert _has_color(a0, colourful), "alcove glass should not be flat black"
+
+    braz = {_hash(sf.build_ritual_brazier(f)) for f in range(3)}
+    assert len(braz) >= 3, "ritual brazier needs >=3 distinct frames"
+
+    backdrop = sf.build_chamber_backdrop(640, 360)
+
+    def ember(p):
+        return p.a == 255 and tuple(p[:3]) == (232, 96, 32)
+
+    assert _has_color(backdrop, ember), "brazier niches should have ember variance"
+
+
+def test_runestone_clean_face_locked_sparks_header_and_mana() -> None:
+    sf = SpriteFactory(scale=2)
+    plain = sf.build_runestone("R", False, False, False, 0)
+    assert plain.get_size() == (36, 42)
+    for pt in ((18, 10), (28, 21), (18, 32), (8, 21)):
+        assert tuple(plain.get_at(pt)[:3]) != (30, 34, 48), "inner diamond must be gone"
+
+    locked = sf.build_runestone("R", True, False, False, 0)
+    assert locked.get_size() == (36, 42)
+    corners = [
+        locked.get_at((x, y))
+        for x in range(6)
+        for y in range(6)
+    ]
+    assert any(sum(p[:3]) > 600 for p in corners), "locked stone needs a bright spark"
+
+    header = sf.build_ritual_header(560, 30)
+    assert header.get_size() == (560, 30)
+    assert header.get_flags() & pygame.SRCALPHA
+    assert _hash(header) == _hash(SpriteFactory(scale=2).build_ritual_header(560, 30))
+
+    def gold(p):
+        return tuple(p[:3]) == (212, 172, 64) and p.a == 255
+
+    assert _has_color(header, gold), "header needs gold trim"
+
+    mana = sf.build_mana_bar(0.9, 0)
+    assert mana.get_size() == (320, 16)
+    assert tuple(mana.get_at((32, 8))[:3]) == (12, 14, 20)
+
+
+def test_upgraded_render_contracts_consolidated() -> None:
+    from src.render.sprite_factory import (
+        LIGHT_POOL_RADII,
+        RITUAL_BEAM_RECT,
+        RITUAL_MERVYN_HAND,
+        RITUAL_WARLOCK_STAFF,
+    )
+
+    sf = SpriteFactory(scale=2)
+    assert RITUAL_BEAM_RECT.size == (560, 128)
+    assert set(LIGHT_POOL_RADII) >= {"player", "sconce", "brazier", "glyph", "projectile"}
+    assert sf.build_light_pool(16).get_flags() & pygame.SRCALPHA
+    assert sf.build_gargoyle().get_bounding_rect().width > 0
+    assert sf.build_ritual_combatant("mervyn", 1, "E", 0).get_width() >= 72
+    spine = sf.ritual_beam_geometry(0.5, 0)
+    assert spine[0] == RITUAL_MERVYN_HAND and spine[-1] == RITUAL_WARLOCK_STAFF
+    assert sf.build_runestone("A", False, False, False, 0).get_size() == (36, 42)
+    assert sf.build_ritual_header(560, 30).get_size() == (560, 30)
+    assert sf.build_mana_bar(0.5, 0).get_size() == (320, 16)

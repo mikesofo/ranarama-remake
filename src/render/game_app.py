@@ -25,7 +25,7 @@ from src.core.save_system import DEFAULT_SAVE_PATH, load_game_from_file, save_ga
 from src.render.hud_renderer import HudRenderer
 from src.render.overlay_renderer import CATEGORIES, OverlayRenderer
 from src.render.sound_synth import SoundSynth
-from src.render.sprite_factory import SpriteFactory
+from src.render.sprite_factory import LIGHT_POOL_RADII, LIGHT_WARM, SpriteFactory
 from src.systems.combat_sim import PlayerSimState, Projectile, step_room_simulation
 from src.systems.glyph_system import (
     activate_floor_glyph,
@@ -55,6 +55,10 @@ _TIER_COLORS: tuple[tuple[int, int, int], ...] = (
     (255, 64, 80),
     (255, 255, 255),
 )
+
+# Entities blit with ``midbottom`` at feet plus this offset so their feet read
+# on the flagstones and their body never overdraws the wall-top band.
+ENTITY_FOOT_OFFSET: int = 8
 
 
 @dataclass(slots=True)
@@ -890,6 +894,11 @@ class GameApp:
                 if fade > 0.05:
                     pygame.draw.circle(self.screen, colour, (mx, my), 1)
 
+        # Cool indigo ambient wash darkens the masonry; entities are drawn on
+        # top and later relit by the additive light pools.
+        ambient = self.sprites.build_ambient_overlay(int(PLAYFIELD_W), int(PLAYFIELD_H))
+        self.screen.blit(ambient, (0, 0))
+
     def _blit_ground_shadow(
         self, cx: float, cy: float, w: int, h: int
     ) -> None:
@@ -897,6 +906,61 @@ class GameApp:
         sh = max(4, int(h * 0.30))
         shadow = self.sprites.build_ground_shadow(sw, sh)
         self.screen.blit(shadow, shadow.get_rect(center=(int(cx), int(cy + h * 0.42))))
+
+    def _entity_foot_y(self, feet_y: float) -> int:
+        """Anchor a ``midbottom`` entity just below its logical feet position."""
+        return int(feet_y + ENTITY_FOOT_OFFSET)
+
+    def _collect_light_sources(
+        self, room
+    ) -> list[tuple[int, int, int, tuple[int, int, int]]]:
+        """Deterministic warm light sources for the additive lighting pass."""
+        sources: list[tuple[int, int, int, tuple[int, int, int]]] = []
+        player_r = LIGHT_POOL_RADII["player"]
+        sources.append((int(self.player.x), int(self.player.y), player_r, LIGHT_WARM))
+        if room.warlock is not None and not room.warlock.defeated:
+            sources.append(
+                (int(room.warlock.x), int(room.warlock.y), player_r, LIGHT_WARM)
+            )
+        for minion in room.minions:
+            if minion.alive:
+                sources.append((int(minion.x), int(minion.y), player_r, LIGHT_WARM))
+        for kind, x, y in sorted(room.decorations):
+            if kind == "sconce":
+                sources.append(
+                    (int(x), int(y), LIGHT_POOL_RADII["sconce"], LIGHT_WARM)
+                )
+            elif kind == "brazier":
+                flame_y = int(y + TILE / 2 - 3) - 18
+                sources.append(
+                    (int(x), flame_y, LIGHT_POOL_RADII["brazier"], LIGHT_WARM)
+                )
+        for tx, ty, _phase in self._torch_positions(room):
+            sources.append((int(tx), int(ty), LIGHT_POOL_RADII["sconce"], LIGHT_WARM))
+        for glyph in room.glyphs:
+            if not glyph.used:
+                sources.append(
+                    (int(glyph.x), int(glyph.y), LIGHT_POOL_RADII["glyph"], LIGHT_WARM)
+                )
+        for proj in self.projectiles:
+            sources.append(
+                (int(proj.x), int(proj.y), LIGHT_POOL_RADII["projectile"], LIGHT_WARM)
+            )
+        return sources
+
+    def _apply_lighting(
+        self,
+        surface: pygame.Surface,
+        sources: list[tuple[int, int, int, tuple[int, int, int]]],
+    ) -> None:
+        """Additively blit a warm light pool for each source (no-op when empty)."""
+        for cx, cy, radius, color in sources:
+            pool = self.sprites.build_light_pool(radius, color)
+            surface.blit(
+                pool,
+                pool.get_rect(center=(cx, cy)),
+                special_flags=pygame.BLEND_RGBA_ADD,
+            )
 
     def render(self) -> None:
         if self.mode == "TITLE":
@@ -961,7 +1025,12 @@ class GameApp:
             spr = frames[fi]
             mw, mh = spr.get_size()
             self._blit_ground_shadow(minion.x, minion.y + bob, mw, mh)
-            self.screen.blit(spr, spr.get_rect(center=(int(minion.x), int(minion.y + bob))))
+            self.screen.blit(
+                spr,
+                spr.get_rect(
+                    midbottom=(int(minion.x), self._entity_foot_y(minion.y + bob))
+                ),
+            )
 
         if room.warlock is not None and not room.warlock.defeated:
             w_frames = self.sprites.get_warlock_frames(room.warlock.tier)
@@ -969,7 +1038,15 @@ class GameApp:
             w_spr = w_frames[w_idx]
             ww, wh = w_spr.get_size()
             self._blit_ground_shadow(room.warlock.x, room.warlock.y, ww, wh)
-            self.screen.blit(w_spr, w_spr.get_rect(center=(int(room.warlock.x), int(room.warlock.y))))
+            self.screen.blit(
+                w_spr,
+                w_spr.get_rect(
+                    midbottom=(
+                        int(room.warlock.x),
+                        self._entity_foot_y(room.warlock.y),
+                    )
+                ),
+            )
 
         attacking = self.ticks < self.muzzle_flash_until
         p_frames = self.sprites.get_player_frames(
@@ -987,7 +1064,12 @@ class GameApp:
         p_spr = p_frames[p_idx]
         pw, ph = p_spr.get_size()
         self._blit_ground_shadow(self.player.x, self.player.y, pw, ph)
-        self.screen.blit(p_spr, p_spr.get_rect(center=(int(self.player.x), int(self.player.y))))
+        self.screen.blit(
+            p_spr,
+            p_spr.get_rect(
+                midbottom=(int(self.player.x), self._entity_foot_y(self.player.y))
+            ),
+        )
 
         p_tier = int(self.loadout.get_spell("offensive")["tier"])
         proj_frame = (self.ticks // 3) % 6
@@ -1007,6 +1089,9 @@ class GameApp:
             fx = self.player.x + self.player.facing_x * 16.0
             fy = self.player.y + self.player.facing_y * 16.0
             self.screen.blit(flash, flash.get_rect(center=(int(fx), int(fy))))
+
+        # Warm additive firelight relights flagstones and entities drawn above.
+        self._apply_lighting(self.screen, self._collect_light_sources(room))
 
         for p in self.particles:
             radius = 2 if p.life > 0.18 else 1
