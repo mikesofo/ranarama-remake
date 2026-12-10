@@ -2,3 +2,10 @@
 __pycache__/
 *.pyc
 kilo.jsonc
+
+# AI scratch files (state, briefs and .kilo/plans stay versioned)
+ai/handoffs/
+ai/reports/
+ai/reviews/
+ai/archive/
+savegame_ranarama.json

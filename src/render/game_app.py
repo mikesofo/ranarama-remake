@@ -1,12 +1,25 @@
 from __future__ import annotations
 
+import math
 import random
+from dataclasses import dataclass
 from pathlib import Path
 
 import pygame
 
 from src.core.data_loader import load_levels, load_spells
-from src.core.dungeon_gen import PLAYFIELD_H, PLAYFIELD_W, DungeonLevel, generate_dungeon_level
+from src.core.dungeon_gen import (
+    DOOR_OPEN_CELLS,
+    GRID_H,
+    GRID_ORIGIN_Y,
+    GRID_W,
+    PLAYFIELD_H,
+    PLAYFIELD_W,
+    TILE,
+    DungeonLevel,
+    cell_center,
+    generate_dungeon_level,
+)
 from src.core.energy_system import EnergyLoadoutState
 from src.core.save_system import DEFAULT_SAVE_PATH, load_game_from_file, save_game_to_file
 from src.render.hud_renderer import HudRenderer
@@ -24,6 +37,27 @@ from src.systems.ritual_combat import RitualSession, scatter_warlock_runes
 
 LOGICAL_W = 640
 LOGICAL_H = 360
+
+_TIER_COLORS: tuple[tuple[int, int, int], ...] = (
+    (96, 232, 120),
+    (72, 224, 248),
+    (128, 160, 255),
+    (248, 128, 32),
+    (248, 224, 56),
+    (232, 64, 232),
+    (255, 64, 80),
+    (255, 255, 255),
+)
+
+
+@dataclass(slots=True)
+class _Particle:
+    x: float
+    y: float
+    vx: float
+    vy: float
+    life: float
+    color: tuple[int, int, int]
 
 
 class GameApp:
@@ -47,10 +81,10 @@ class GameApp:
         self.spells_db = load_spells()
         self.level_configs = load_levels()
 
-        self.sprites = SpriteFactory(scale=1)
+        self.sprites = SpriteFactory(scale=2)
         self.sound = SoundSynth(muted=headless)
         self.sound.init_bank()
-        self.hud = HudRenderer(self.sprites)
+        self.hud = HudRenderer(SpriteFactory(scale=1))
         self.overlays = OverlayRenderer()
 
         self.font_sm = pygame.font.SysFont("monospace", 11, bold=True)
@@ -87,6 +121,11 @@ class GameApp:
         self.sorcery_cat_idx = 0
         self.sorcery_tier_idx = 0
         self.travel_sel_idx = 0
+        self.fx_rng = random.Random((master_seed * 7919 + 13) & 0x7FFFFFFF)
+        self.particles: list[_Particle] = []
+        self.muzzle_flash_until = 0
+        self.player_moving = False
+        self.facing = "S"
 
     @property
     def current_level(self) -> DungeonLevel:
@@ -99,6 +138,58 @@ class GameApp:
     def _set_banner(self, msg: str, duration: float = 2.5) -> None:
         self.status_banner = msg
         self.status_timer = duration
+
+    @staticmethod
+    def _facing_name(fx: float, fy: float) -> str:
+        if abs(fx) < 1e-4 and abs(fy) < 1e-4:
+            return "S"
+        ah = abs(fx)
+        av = abs(fy)
+        if ah < av * 0.414:
+            return "N" if fy < 0.0 else "S"
+        if av < ah * 0.414:
+            return "E" if fx > 0.0 else "W"
+        if fy < 0.0:
+            return "NE" if fx > 0.0 else "NW"
+        return "SE" if fx > 0.0 else "SW"
+
+    @staticmethod
+    def _tier_color(tier: int) -> tuple[int, int, int]:
+        return _TIER_COLORS[(max(1, tier) - 1) % len(_TIER_COLORS)]
+
+    def _spawn_burst(
+        self,
+        x: float,
+        y: float,
+        color: tuple[int, int, int],
+        count: int = 8,
+        speed: float = 70.0,
+        life: float = 0.45,
+    ) -> None:
+        for _ in range(count):
+            angle = self.fx_rng.uniform(0.0, math.tau)
+            spd = speed * self.fx_rng.uniform(0.35, 1.0)
+            self.particles.append(
+                _Particle(
+                    x=x,
+                    y=y,
+                    vx=math.cos(angle) * spd,
+                    vy=math.sin(angle) * spd,
+                    life=life * self.fx_rng.uniform(0.6, 1.0),
+                    color=color,
+                )
+            )
+        if len(self.particles) > 240:
+            del self.particles[: len(self.particles) - 240]
+
+    def _update_particles(self, dt: float) -> None:
+        for p in self.particles:
+            p.x += p.vx * dt
+            p.y += p.vy * dt
+            p.vy += 90.0 * dt
+            p.vx *= max(0.0, 1.0 - 2.5 * dt)
+            p.life -= dt
+        self.particles = [p for p in self.particles if p.life > 0.0]
 
     def handle_event(self, event: pygame.event.Event) -> None:
         if event.type == pygame.QUIT:
@@ -211,6 +302,7 @@ class GameApp:
                 res = activate_floor_glyph(glyph, room, self.player)
                 if res.handled:
                     self.sound.play("glyph_activate")
+                    self._spawn_burst(glyph.x, glyph.y, (248, 216, 64), count=14, speed=90.0)
                     if res.message:
                         self._set_banner(res.message.upper())
                     if res.open_overlay is not None:
@@ -238,6 +330,7 @@ class GameApp:
         self.ticks += 1
         if self.status_timer > 0.0:
             self.status_timer = max(0.0, self.status_timer - dt)
+        self._update_particles(dt)
 
         if self.mode in ("TITLE", "GAME_OVER", "VICTORY"):
             return
@@ -268,6 +361,8 @@ class GameApp:
         fire = bool(keys[pygame.K_SPACE] or keys[pygame.K_z])
 
         weapon_stats = self.loadout.get_spell("offensive")
+        p_tier = int(weapon_stats["tier"])
+        prev_proj = [(p.x, p.y) for p in self.projectiles]
         events = step_room_simulation(
             level=self.current_level,
             player=self.player,
@@ -280,23 +375,45 @@ class GameApp:
             dt=dt,
         )
 
+        self.player_moving = (mx * mx + my * my) > 0.0
+        if self.player_moving:
+            self.facing = self._facing_name(self.player.facing_x, self.player.facing_y)
+
         if events.fired:
-            self.sound.play("shoot_high" if int(weapon_stats["tier"]) >= 4 else "shoot_low")
+            self.sound.play("shoot_high" if p_tier >= 4 else "shoot_low")
             self.loadout.spend_energy(events.energy_spent)
+            self.muzzle_flash_until = self.ticks + 6
+            mx_dir = self.player.facing_x
+            my_dir = self.player.facing_y
+            self._spawn_burst(
+                self.player.x + mx_dir * 14.0,
+                self.player.y + my_dir * 14.0,
+                self._tier_color(p_tier),
+                count=6,
+                speed=95.0,
+                life=0.3,
+            )
         if events.energy_gained > 0.0:
             self.sound.play("crystal_pickup")
             self.loadout.restore_energy(events.energy_gained)
+            self._spawn_burst(self.player.x, self.player.y, (72, 232, 232), count=12, speed=80.0)
         if events.runes_collected:
             self.sound.play("rune_pickup")
+            self._spawn_burst(self.player.x, self.player.y, (248, 216, 64), count=10, speed=70.0)
         if events.minions_killed > 0:
             self.sound.play("hit_enemy")
             for _ in range(events.minions_killed):
                 self.loadout.on_minion_killed()
+            for hx, hy in prev_proj or [(self.player.x, self.player.y)]:
+                self._spawn_burst(hx, hy, (255, 96, 96), count=10, speed=110.0, life=0.4)
         if events.nests_destroyed > 0:
             self.sound.play("explosion")
+            for hx, hy in prev_proj or [(self.player.x, self.player.y)]:
+                self._spawn_burst(hx, hy, (248, 150, 48), count=16, speed=130.0, life=0.55)
         if events.damage_taken > 0.0:
             self.sound.play("player_hurt")
             self.loadout.apply_damage(events.damage_taken)
+            self._spawn_burst(self.player.x, self.player.y, (240, 64, 64), count=10, speed=85.0)
 
         self.loadout.tick_passive(dt)
         if self.loadout.game_over:
@@ -323,6 +440,226 @@ class GameApp:
         else:
             self.mode = "EXPLORE"
 
+    def _is_wall_cell(self, room, col: int, row: int) -> bool:
+        if not (0 <= col < GRID_W and 0 <= row < GRID_H):
+            return True
+        cx, cy = cell_center(col, row)
+        return any(rx <= cx < rx + rw and ry <= cy < ry + rh for rx, ry, rw, rh in room.wall_rects)
+
+    @staticmethod
+    def _door_rect(direction: str) -> pygame.Rect:
+        cells = DOOR_OPEN_CELLS[direction]
+        xs = [c * TILE for c, _ in cells]
+        ys = [GRID_ORIGIN_Y + r * TILE for _, r in cells]
+        min_x, min_y = min(xs), min(ys)
+        max_x, max_y = max(xs) + TILE, max(ys) + TILE
+        return pygame.Rect(int(min_x), int(min_y), int(max_x - min_x), int(max_y - min_y))
+
+    def _decorated_wall_cells(self, room) -> set[tuple[int, int]]:
+        cells: set[tuple[int, int]] = set()
+        for kind, x, y in room.decorations:
+            if kind in ("sconce", "brazier"):
+                cells.add((int(x // TILE), int((y - GRID_ORIGIN_Y) // TILE)))
+        return cells
+
+    def _torch_positions(self, room) -> list[tuple[float, float, int]]:
+        door_cells: set[tuple[int, int]] = set()
+        for cells in DOOR_OPEN_CELLS.values():
+            door_cells.update(cells)
+        decorated = self._decorated_wall_cells(room)
+        positions: list[tuple[float, float, int]] = []
+        idx = 0
+        for row in range(GRID_H):
+            for col in range(GRID_W):
+                if not self._is_wall_cell(room, col, row) or (col, row) in door_cells:
+                    continue
+                if (col, row) in decorated:
+                    continue
+                neighbor = None
+                for dc, dr in ((0, -1), (0, 1), (-1, 0), (1, 0)):
+                    if not self._is_wall_cell(room, col + dc, row + dr):
+                        neighbor = (dc, dr)
+                        break
+                if neighbor is None:
+                    continue
+                if idx % 4 == 0:
+                    cx, cy = cell_center(col, row)
+                    dc, dr = neighbor
+                    tx = cx + dc * TILE * 0.42
+                    ty = cy + dr * TILE * 0.42
+                    positions.append((tx, ty, (col * 3 + row * 5) % 3))
+                idx += 1
+        return positions
+
+    def _draw_door_arch(self, rect: pygame.Rect, is_open: bool) -> None:
+        stone = (150, 120, 92)
+        stone_hi = (192, 162, 126)
+        stone_lo = (96, 76, 58)
+        if is_open:
+            # Recessed cold-stone opening with a warm torchlight spill.
+            pygame.draw.rect(self.screen, (18, 14, 12), rect)
+            pygame.draw.rect(self.screen, (36, 28, 22), rect.inflate(-8, -8))
+            spill = self.sprites.build_glow_halo(max(9, min(rect.width, rect.height) // 2 + 6))
+            self.screen.blit(spill, spill.get_rect(center=rect.center))
+            if rect.width >= rect.height:
+                # N/S (horizontal) door: side jambs + arced lintel across the top.
+                pygame.draw.rect(self.screen, stone, pygame.Rect(rect.x, rect.y, 6, rect.height))
+                pygame.draw.rect(
+                    self.screen, stone, pygame.Rect(rect.right - 6, rect.y, 6, rect.height)
+                )
+                pygame.draw.line(
+                    self.screen, stone_hi, (rect.x + 1, rect.y), (rect.x + 1, rect.bottom - 1)
+                )
+                pygame.draw.line(
+                    self.screen, stone_lo, (rect.x + 5, rect.y), (rect.x + 5, rect.bottom - 1)
+                )
+                arc = pygame.Rect(rect.x + 5, rect.y + 2, rect.width - 10, rect.height + 8)
+                pygame.draw.arc(self.screen, stone, arc, 0.0, math.pi, 3)
+                pygame.draw.line(
+                    self.screen, stone_hi, (arc.centerx, arc.y), (arc.centerx, arc.y + 3)
+                )
+            else:
+                # E/W (vertical) door: top/bottom jambs + arced reveal on the side.
+                pygame.draw.rect(self.screen, stone, pygame.Rect(rect.x, rect.y, rect.width, 6))
+                pygame.draw.rect(
+                    self.screen, stone, pygame.Rect(rect.x, rect.bottom - 6, rect.width, 6)
+                )
+                pygame.draw.line(
+                    self.screen, stone_hi, (rect.x, rect.y + 1), (rect.right - 1, rect.y + 1)
+                )
+                pygame.draw.line(
+                    self.screen, stone_lo, (rect.x, rect.y + 5), (rect.right - 1, rect.y + 5)
+                )
+                arc = pygame.Rect(rect.x - 4, rect.y + 4, rect.width + 8, rect.height - 8)
+                pygame.draw.arc(self.screen, stone, arc, -math.pi / 2, math.pi / 2, 3)
+            # Warm threshold glow.
+            pygame.draw.rect(
+                self.screen,
+                (196, 132, 64),
+                pygame.Rect(rect.x + 3, rect.bottom - 5, rect.width - 6, 3),
+            )
+        else:
+            # Hidden secret door: carved frame with an iron portcullis and teeth.
+            pygame.draw.rect(self.screen, stone_lo, rect)
+            pygame.draw.rect(self.screen, stone, rect, 4)
+            pygame.draw.rect(self.screen, (22, 20, 24), rect.inflate(-10, -10))
+            bar = (128, 132, 140)
+            horizontal = rect.width >= rect.height
+            span = rect.width if horizontal else rect.height
+            bars = max(3, span // 12)
+            for i in range(bars):
+                off = int((i + 1) * span / (bars + 1))
+                if horizontal:
+                    bx = rect.x + off
+                    top, bottom = rect.y + 6, rect.bottom - 6
+                else:
+                    bx = rect.y + off
+                    top, bottom = rect.x + 6, rect.right - 6
+                if horizontal:
+                    pygame.draw.line(self.screen, bar, (bx, top), (bx, bottom), 2)
+                    pygame.draw.polygon(
+                        self.screen, bar, [(bx - 2, bottom), (bx + 2, bottom), (bx, bottom - 4)]
+                    )
+                else:
+                    pygame.draw.line(self.screen, bar, (top, bx), (bottom, bx), 2)
+                    pygame.draw.polygon(
+                        self.screen, bar, [(bottom, bx - 2), (bottom, bx + 2), (bottom - 4, bx)]
+                    )
+            if horizontal:
+                pygame.draw.line(
+                    self.screen, bar, (rect.x + 6, rect.centery), (rect.right - 6, rect.centery), 2
+                )
+            else:
+                pygame.draw.line(
+                    self.screen, bar, (rect.centerx, rect.y + 6), (rect.centerx, rect.bottom - 6), 2
+                )
+
+    def _render_dungeon(self, room) -> None:
+        level = self.current_level_idx
+        self.screen.fill((42, 34, 28))
+        for row in range(GRID_H):
+            for col in range(GRID_W):
+                px = int(col * TILE)
+                py = int(GRID_ORIGIN_Y + row * TILE)
+                if self._is_wall_cell(room, col, row):
+                    variant = (col * 7 + row * 13) % 3
+                    tile = self.sprites.build_stone_wall_tile(level, variant)
+                else:
+                    variant = (col * 7 + row * 13) % 4
+                    tile = self.sprites.build_flagstone_tile(level, variant)
+                self.screen.blit(tile, (px, py))
+
+        # Carpets are floor overlays, drawn above the pavers and below wall masonry.
+        for kind, x, y in room.decorations:
+            if not kind.startswith("carpet_"):
+                continue
+            colour = kind.split("_", 1)[1]
+            carpet = self.sprites.build_carpet_tile(colour, (int(x) + int(y)) % 3)
+            half = int(TILE) // 2
+            self.screen.blit(carpet, (int(x) - half, int(y) - half))
+
+        # Crenellated caps on interior pillar cells (wall islands ringed by floor).
+        for row in range(1, GRID_H - 1):
+            for col in range(1, GRID_W - 1):
+                if not self._is_wall_cell(room, col, row):
+                    continue
+                floor_nb = sum(
+                    not self._is_wall_cell(room, col + dc, row + dr)
+                    for dc, dr in ((0, -1), (0, 1), (-1, 0), (1, 0))
+                )
+                if floor_nb >= 3:
+                    cap = self.sprites.build_pillar_cap((col + row) % 2)
+                    self.screen.blit(cap, (int(col * TILE), int(GRID_ORIGIN_Y + row * TILE)))
+
+        revealed = self.player.secret_doors_revealed
+        for direction in ("N", "S", "E", "W"):
+            if direction in room.doors or (direction in room.secret_doors and revealed):
+                self._draw_door_arch(self._door_rect(direction), True)
+            elif direction in room.secret_doors and not revealed:
+                self._draw_door_arch(self._door_rect(direction), False)
+
+        # Decoration props from room.decorations (carpets were drawn above).
+        for kind, x, y in sorted(room.decorations):
+            if kind.startswith("carpet_"):
+                continue
+            ix, iy = int(x), int(y)
+            if kind in ("sconce", "brazier"):
+                phase = (ix + iy) % 3
+                frame = (self.ticks // 5 + phase) % 3
+                radius = 16 if kind == "sconce" else 22
+                halo = self.sprites.build_glow_halo(radius)
+                self.screen.blit(halo, halo.get_rect(center=(ix, iy + 4)))
+                prop = (
+                    self.sprites.build_sconce(frame)
+                    if kind == "sconce"
+                    else self.sprites.build_brazier(frame)
+                )
+            elif kind == "banner":
+                crests = ("crimson", "emerald", "gold")
+                prop = self.sprites.build_banner(crests[(ix + iy) % 3])
+            elif kind == "barrel":
+                prop = self.sprites.build_barrel()
+            elif kind == "bookshelf":
+                prop = self.sprites.build_bookshelf()
+            elif kind == "pedestal":
+                prop = self.sprites.build_pedestal()
+            else:
+                continue
+            self.screen.blit(prop, prop.get_rect(center=(ix, iy)))
+
+        for tx, ty, phase in self._torch_positions(room):
+            frame = (self.ticks // 5 + phase) % 3
+            flame = self.sprites.build_torch_flame(frame)
+            self.screen.blit(flame, flame.get_rect(center=(int(tx), int(ty))))
+
+    def _blit_ground_shadow(
+        self, cx: float, cy: float, w: int, h: int
+    ) -> None:
+        sw = max(6, int(w * 0.85))
+        sh = max(4, int(h * 0.30))
+        shadow = self.sprites.build_ground_shadow(sw, sh)
+        self.screen.blit(shadow, shadow.get_rect(center=(int(cx), int(cy + h * 0.42))))
+
     def render(self) -> None:
         if self.mode == "TITLE":
             self._render_title_screen()
@@ -335,29 +672,13 @@ class GameApp:
             return
 
         room = self.current_level.rooms[self.player.room_coord]
-        tile = self.sprites.build_room_floor_tile(self.current_level_idx, tile_size=16)
+        self._render_dungeon(room)
 
-        for ty in range(0, int(PLAYFIELD_H), 16):
-            for tx in range(0, int(PLAYFIELD_W), 16):
-                self.screen.blit(tile, (tx, ty))
-
-        pygame.draw.rect(
-            self.screen, (88, 96, 118), pygame.Rect(0, 0, int(PLAYFIELD_W), int(PLAYFIELD_H)), 16
-        )
-        open_dirs = set(room.doors) | (
-            room.secret_doors if self.player.secret_doors_revealed else set()
-        )
-        if "N" in open_dirs:
-            pygame.draw.rect(self.screen, (24, 26, 36), pygame.Rect(216, 0, 48, 16))
-        if "S" in open_dirs:
-            pygame.draw.rect(self.screen, (24, 26, 36), pygame.Rect(216, 344, 48, 16))
-        if "W" in open_dirs:
-            pygame.draw.rect(self.screen, (24, 26, 36), pygame.Rect(0, 156, 16, 48))
-        if "E" in open_dirs:
-            pygame.draw.rect(self.screen, (24, 26, 36), pygame.Rect(464, 156, 16, 48))
-
+        glyph_frame = (self.ticks // 8) % 4
         for glyph in room.glyphs:
-            spr = self.sprites.get_glyph_sprite(glyph.glyph_type, used=glyph.used)
+            spr = self.sprites.get_glyph_sprite(
+                glyph.glyph_type, used=glyph.used, frame=glyph_frame
+            )
             self.screen.blit(spr, spr.get_rect(center=(int(glyph.x), int(glyph.y))))
 
         for crystal in room.crystals:
@@ -370,30 +691,83 @@ class GameApp:
                 spr = self.sprites.get_rune_sprite(drop.rune_type)
                 self.screen.blit(spr, spr.get_rect(center=(int(drop.x), int(drop.y))))
 
-        for gen in room.generators:
+        for gen_idx, gen in enumerate(room.generators):
             if gen.alive:
                 spr = self.sprites.get_nest_sprite()
-                self.screen.blit(spr, spr.get_rect(center=(int(gen.x), int(gen.y))))
-
-        anim_idx = (self.ticks // 14) % 2
-        for minion in room.minions:
-            if minion.alive:
-                spr = self.sprites.get_minion_sprite(
-                    minion.archetype, frightened=self.player.foolsbane_timer > 0.0
+                pulse = 1.0 + 0.14 * math.sin(self.ticks * 0.13 + gen_idx * 1.7)
+                w, h = spr.get_size()
+                pulsing = pygame.transform.scale(spr, (int(w * pulse), int(h * pulse)))
+                self.screen.blit(
+                    pulsing, pulsing.get_rect(center=(int(gen.x), int(gen.y)))
                 )
-                self.screen.blit(spr, spr.get_rect(center=(int(minion.x), int(minion.y))))
+
+        for minion in room.minions:
+            if not minion.alive:
+                continue
+            frames = self.sprites.get_enemy_frames(
+                minion.archetype, frightened=self.player.foolsbane_timer > 0.0
+            )
+            if minion.archetype == "blade":
+                fi = (self.ticks // 4 + minion.minion_id) % len(frames)
+                bob = 0.0
+            elif minion.archetype == "blob":
+                fi = (self.ticks // 9 + minion.minion_id) % len(frames)
+                bob = 0.0
+            else:
+                fi = (self.ticks // 7 + minion.minion_id) % len(frames)
+                bob = math.sin(self.ticks * 0.18 + minion.minion_id) * 2.0
+            spr = frames[fi]
+            mw, mh = spr.get_size()
+            self._blit_ground_shadow(minion.x, minion.y + bob, mw, mh)
+            self.screen.blit(spr, spr.get_rect(center=(int(minion.x), int(minion.y + bob))))
 
         if room.warlock is not None and not room.warlock.defeated:
-            w_spr = self.sprites.get_warlock_frames(room.warlock.tier)[anim_idx]
+            w_frames = self.sprites.get_warlock_frames(room.warlock.tier)
+            w_idx = (self.ticks // 10) % len(w_frames)
+            w_spr = w_frames[w_idx]
+            ww, wh = w_spr.get_size()
+            self._blit_ground_shadow(room.warlock.x, room.warlock.y, ww, wh)
             self.screen.blit(w_spr, w_spr.get_rect(center=(int(room.warlock.x), int(room.warlock.y))))
 
-        p_spr = self.sprites.get_player_frames(flashing=self.loadout.is_low_energy)[anim_idx]
+        p_frames = self.sprites.get_player_frames(
+            facing=self.facing,
+            moving=self.player_moving,
+            flashing=self.loadout.is_low_energy,
+        )
+        if self.player_moving:
+            p_idx = 2 + (self.ticks // 4) % 2
+        else:
+            p_idx = (self.ticks // 16) % 2
+        p_spr = p_frames[p_idx]
+        pw, ph = p_spr.get_size()
+        self._blit_ground_shadow(self.player.x, self.player.y, pw, ph)
         self.screen.blit(p_spr, p_spr.get_rect(center=(int(self.player.x), int(self.player.y))))
 
         p_tier = int(self.loadout.get_spell("offensive")["tier"])
-        proj_spr = self.sprites.get_projectile_sprite(p_tier)
+        proj_frame = (self.ticks // 3) % 6
+        proj_spr = self.sprites.get_projectile_sprite(p_tier, proj_frame)
+        tier_col = self._tier_color(p_tier)
         for proj in self.projectiles:
+            for k in (1, 2, 3):
+                fade = max(0.12, 0.62 - 0.16 * k)
+                dot = tuple(int(c * fade) for c in tier_col)
+                tx = int(proj.x - proj.vx * 0.020 * k)
+                ty = int(proj.y - proj.vy * 0.020 * k)
+                pygame.draw.circle(self.screen, dot, (tx, ty), 2 if k == 1 else 1)
             self.screen.blit(proj_spr, proj_spr.get_rect(center=(int(proj.x), int(proj.y))))
+
+        if self.ticks < self.muzzle_flash_until:
+            flash = self.sprites.get_cast_flash(p_tier)
+            fx = self.player.x + self.player.facing_x * 16.0
+            fy = self.player.y + self.player.facing_y * 16.0
+            self.screen.blit(flash, flash.get_rect(center=(int(fx), int(fy))))
+
+        for p in self.particles:
+            radius = 2 if p.life > 0.18 else 1
+            pygame.draw.circle(self.screen, p.color, (int(p.x), int(p.y)), radius)
+
+        vignette = self.sprites.build_vignette(int(PLAYFIELD_W), int(PLAYFIELD_H))
+        self.screen.blit(vignette, (0, 0))
 
         self.hud.draw(self.screen, self.current_level, self.player, self.loadout, self.ticks)
 

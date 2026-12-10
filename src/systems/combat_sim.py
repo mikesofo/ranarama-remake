@@ -6,12 +6,17 @@ from dataclasses import dataclass, field
 
 from src.core.dungeon_gen import (
     DIR_DELTA,
+    DOOR_OPEN_CELLS,
+    GRID_ORIGIN_X,
+    GRID_ORIGIN_Y,
     PLAYFIELD_H,
     PLAYFIELD_W,
+    TILE,
     WALL_MARGIN,
     Direction,
     DungeonLevel,
     Minion,
+    Rect,
     RoomState,
     RuneType,
     Warlock,
@@ -21,7 +26,135 @@ PLAYER_RADIUS = 10.0
 MINION_RADIUS = 8.0
 NEST_RADIUS = 12.0
 PICKUP_RADIUS = 12.0
-DOOR_SPAN = 44.0
+RUNE_RADIUS = 6.0
+DOOR_SPAN = 64.0  # widened from 44.0 to cover the 64px corridor opening
+
+
+def resolve_circle_aabb(
+    px: float, py: float, radius: float, rects: list[tuple[float, float, float, float]]
+) -> tuple[float, float]:
+    """Slide (px,py) out of every overlapping AABB; return corrected center."""
+    if radius <= 0.0 or not rects:
+        return px, py
+    cx, cy = px, py
+    r2 = radius * radius
+    for _ in range(4):
+        moved = False
+        for x, y, w, h in rects:
+            nearest_x = min(max(cx, x), x + w)
+            nearest_y = min(max(cy, y), y + h)
+            dx = cx - nearest_x
+            dy = cy - nearest_y
+            dist2 = dx * dx + dy * dy
+            if dist2 > 1e-9:
+                if dist2 >= r2:
+                    continue
+                dist = math.sqrt(dist2)
+                push = (radius - dist) / dist
+                cx += dx * push
+                cy += dy * push
+            else:
+                left = cx - x
+                right = x + w - cx
+                top = cy - y
+                bottom = y + h - cy
+                smallest = min(left, right, top, bottom)
+                if smallest == left:
+                    cx = x - radius
+                elif smallest == right:
+                    cx = x + w + radius
+                elif smallest == top:
+                    cy = y - radius
+                else:
+                    cy = y + h + radius
+            moved = True
+        if not moved:
+            break
+    return cx, cy
+
+
+def _door_opening_rect(direction: Direction) -> Rect:
+    cells = DOOR_OPEN_CELLS[direction]
+    xs = [GRID_ORIGIN_X + col * TILE for col, _ in cells]
+    ys = [GRID_ORIGIN_Y + row * TILE for _, row in cells]
+    min_x = min(xs)
+    min_y = min(ys)
+    max_x = max(xs) + TILE
+    max_y = max(ys) + TILE
+    return (min_x, min_y, max_x - min_x, max_y - min_y)
+
+
+def _subtract_rect(rect: Rect, cut: Rect) -> list[Rect]:
+    rx, ry, rw, rh = rect
+    cx, cy, cw, ch = cut
+    ix0 = max(rx, cx)
+    iy0 = max(ry, cy)
+    ix1 = min(rx + rw, cx + cw)
+    iy1 = min(ry + rh, cy + ch)
+    if ix0 >= ix1 or iy0 >= iy1:
+        return [rect]
+
+    out: list[Rect] = []
+    if rx < ix0:
+        out.append((rx, ry, ix0 - rx, rh))
+    if ix1 < rx + rw:
+        out.append((ix1, ry, rx + rw - ix1, rh))
+    if ry < iy0:
+        out.append((ix0, ry, ix1 - ix0, iy0 - ry))
+    if iy1 < ry + rh:
+        out.append((ix0, iy1, ix1 - ix0, ry + rh - iy1))
+    return out
+
+
+def effective_wall_rects(
+    room: RoomState, revealed: bool
+) -> list[tuple[float, float, float, float]]:
+    """room.wall_rects minus the secret-door opening rect when `revealed` is True."""
+    rects = list(room.wall_rects)
+    if not revealed or not room.secret_doors:
+        return rects
+    for direction in room.secret_doors:
+        opening = _door_opening_rect(direction)
+        next_rects: list[Rect] = []
+        for rect in rects:
+            next_rects.extend(_subtract_rect(rect, opening))
+        rects = next_rects
+    return rects
+
+
+def _segment_hits_rect(
+    x0: float, y0: float, x1: float, y1: float, rect: Rect
+) -> bool:
+    """Slab test: does the segment (x0,y0)->(x1,y1) intersect the AABB?"""
+    x, y, w, h = rect
+    dx = x1 - x0
+    dy = y1 - y0
+    t_min = 0.0
+    t_max = 1.0
+    for p, d, lo, hi in ((x0, dx, x, x + w), (y0, dy, y, y + h)):
+        if abs(d) < 1e-9:
+            if p < lo or p > hi:
+                return False
+            continue
+        t1 = (lo - p) / d
+        t2 = (hi - p) / d
+        if t1 > t2:
+            t1, t2 = t2, t1
+        t_min = max(t_min, t1)
+        t_max = min(t_max, t2)
+        if t_min > t_max:
+            return False
+    return True
+
+
+def _segment_hits_any(
+    x0: float, y0: float, x1: float, y1: float, rects: list[Rect]
+) -> bool:
+    return any(_segment_hits_rect(x0, y0, x1, y1, rect) for rect in rects)
+
+
+def _point_in_any_rect(x: float, y: float, rects: list[Rect]) -> bool:
+    return any(rx <= x <= rx + rw and ry <= y <= ry + rh for rx, ry, rw, rh in rects)
 
 
 @dataclass(slots=True)
@@ -99,12 +232,15 @@ def step_room_simulation(
     player.invuln_timer = max(0.0, player.invuln_timer - dt)
     player.foolsbane_timer = max(0.0, player.foolsbane_timer - dt)
 
+    walls = effective_wall_rects(room, player.secret_doors_revealed)
+
     mag = math.hypot(move_x, move_y)
     if mag > 0.0:
         nx, ny = move_x / mag, move_y / mag
         player.facing_x, player.facing_y = nx, ny
         player.x += nx * player.speed * dt
         player.y += ny * player.speed * dt
+        player.x, player.y = resolve_circle_aabb(player.x, player.y, PLAYER_RADIUS, walls)
 
     transitioned = _check_door_transition(level, player)
     if transitioned:
@@ -114,8 +250,8 @@ def step_room_simulation(
         room.explored = True
         return events
 
-    player.x = max(WALL_MARGIN, min(PLAYFIELD_W - WALL_MARGIN, player.x))
-    player.y = max(WALL_MARGIN, min(PLAYFIELD_H - WALL_MARGIN, player.y))
+    player.x = max(0.0, min(PLAYFIELD_W, player.x))
+    player.y = max(0.0, min(PLAYFIELD_H, player.y))
 
     if fire_pressed and player.fire_cooldown <= 0.0 and can_fire_weapons(room):
         _spawn_weapon_projectiles(player, projectiles, weapon_stats)
@@ -127,16 +263,21 @@ def step_room_simulation(
         if not proj.alive:
             continue
         step_dist = math.hypot(proj.vx * dt, proj.vy * dt)
+        prev_x, prev_y = proj.x, proj.y
         proj.x += proj.vx * dt
         proj.y += proj.vy * dt
         proj.remaining_range -= step_dist
 
+        if _segment_hits_any(prev_x, prev_y, proj.x, proj.y, walls):
+            proj.alive = False
+            continue
+
         if (
             proj.remaining_range <= 0.0
-            or proj.x < WALL_MARGIN
-            or proj.x > PLAYFIELD_W - WALL_MARGIN
-            or proj.y < WALL_MARGIN
-            or proj.y > PLAYFIELD_H - WALL_MARGIN
+            or proj.x < 0.0
+            or proj.x > PLAYFIELD_W
+            or proj.y < 0.0
+            or proj.y > PLAYFIELD_H
         ):
             proj.alive = False
             continue
@@ -208,8 +349,11 @@ def step_room_simulation(
         if d > 1e-4:
             minion.vx = (dx / d) * minion.speed
             minion.vy = (dy / d) * minion.speed
-        minion.x = max(WALL_MARGIN, min(PLAYFIELD_W - WALL_MARGIN, minion.x + minion.vx * dt))
-        minion.y = max(WALL_MARGIN, min(PLAYFIELD_H - WALL_MARGIN, minion.y + minion.vy * dt))
+        minion.x, minion.y = resolve_circle_aabb(
+            minion.x + minion.vx * dt, minion.y + minion.vy * dt, MINION_RADIUS, walls
+        )
+        minion.x = max(0.0, min(PLAYFIELD_W, minion.x))
+        minion.y = max(0.0, min(PLAYFIELD_H, minion.y))
 
         if (
             player.invuln_timer <= 0.0
@@ -231,8 +375,21 @@ def step_room_simulation(
         if drop.collected:
             continue
         drop.ttl -= dt
-        drop.x = max(WALL_MARGIN + 8.0, min(PLAYFIELD_W - WALL_MARGIN - 8.0, drop.x + drop.vx * dt))
-        drop.y = max(WALL_MARGIN + 8.0, min(PLAYFIELD_H - WALL_MARGIN - 8.0, drop.y + drop.vy * dt))
+        next_x = drop.x + drop.vx * dt
+        next_y = drop.y + drop.vy * dt
+        if _point_in_any_rect(next_x, drop.y, walls):
+            drop.vx = -drop.vx
+            next_x = drop.x
+        if _point_in_any_rect(next_x, next_y, walls):
+            drop.vy = -drop.vy
+            next_y = drop.y
+        if next_x < RUNE_RADIUS or next_x > PLAYFIELD_W - RUNE_RADIUS:
+            drop.vx = -drop.vx
+            next_x = max(RUNE_RADIUS, min(PLAYFIELD_W - RUNE_RADIUS, next_x))
+        if next_y < RUNE_RADIUS or next_y > PLAYFIELD_H - RUNE_RADIUS:
+            drop.vy = -drop.vy
+            next_y = max(RUNE_RADIUS, min(PLAYFIELD_H - RUNE_RADIUS, next_y))
+        drop.x, drop.y = next_x, next_y
         drop.vx *= max(0.0, 1.0 - 3.2 * dt)
         drop.vy *= max(0.0, 1.0 - 3.2 * dt)
 

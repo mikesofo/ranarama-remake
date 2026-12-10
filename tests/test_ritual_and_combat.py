@@ -1,15 +1,190 @@
 from __future__ import annotations
 
 import random
+from pathlib import Path
 
-from src.core.dungeon_gen import PLAYFIELD_H, PLAYFIELD_W, generate_dungeon_level
+import pytest
+
+from src.core.dungeon_gen import (
+    PLAYFIELD_H,
+    PLAYFIELD_W,
+    ActiveRuneDrop,
+    DungeonLevel,
+    Minion,
+    RoomState,
+    generate_dungeon_level,
+)
 from src.systems.combat_sim import (
+    MINION_RADIUS,
+    PLAYER_RADIUS,
     PlayerSimState,
     Projectile,
     can_fire_weapons,
+    effective_wall_rects,
+    resolve_circle_aabb,
     step_room_simulation,
 )
 from src.systems.ritual_combat import TARGET_WORD, RitualSession, scatter_warlock_runes
+
+Rect = tuple[float, float, float, float]
+
+
+def _single_room_level(room: RoomState) -> DungeonLevel:
+    return DungeonLevel(
+        level_index=0,
+        grid_w=1,
+        grid_h=1,
+        spawn_coord=(0, 0),
+        rooms={(0, 0): room},
+    )
+
+
+def _circle_clear(x: float, y: float, radius: float, rects: list[Rect]) -> bool:
+    for rx, ry, rw, rh in rects:
+        nx = min(max(x, rx), rx + rw)
+        ny = min(max(y, ry), ry + rh)
+        if (x - nx) ** 2 + (y - ny) ** 2 < (radius - 1e-6) ** 2:
+            return False
+    return True
+
+
+def test_resolve_circle_aabb_pushes_out_and_is_pure() -> None:
+    wall: Rect = (100.0, 0.0, 100.0, 200.0)
+    x, y = resolve_circle_aabb(95.0, 50.0, 10.0, [wall])
+    assert x <= 90.0 + 1e-6
+    assert y == pytest.approx(50.0)
+    assert resolve_circle_aabb(50.0, 50.0, 10.0, [wall]) == (50.0, 50.0)
+
+
+def test_player_cannot_enter_wall_and_slides_along_it() -> None:
+    wall: Rect = (240.0, 40.0, 32.0, 300.0)
+    room = RoomState(coord=(0, 0), wall_rects=[wall])
+    level = _single_room_level(room)
+    player = PlayerSimState(room_coord=(0, 0), x=200.0, y=170.0)
+    projectiles: list[Projectile] = []
+    rng = random.Random(1)
+
+    for _ in range(30):
+        step_room_simulation(level, player, projectiles, 1.0, 0.0, False, {}, rng, 0.05)
+    assert player.x == pytest.approx(240.0 - PLAYER_RADIUS, abs=0.5)
+    assert _circle_clear(player.x, player.y, PLAYER_RADIUS, room.wall_rects)
+
+    player.x, player.y = 200.0, 170.0
+    start_y = player.y
+    for _ in range(20):
+        step_room_simulation(level, player, projectiles, 1.0, 1.0, False, {}, rng, 0.05)
+        assert _circle_clear(player.x, player.y, PLAYER_RADIUS, room.wall_rects)
+    assert player.y > start_y + 40.0
+    assert player.x <= 240.0 - PLAYER_RADIUS + 1e-3
+
+
+def test_minions_slide_around_pillar_without_clipping() -> None:
+    pillar: Rect = (200.0, 150.0, 40.0, 60.0)
+    room = RoomState(coord=(0, 0), wall_rects=[pillar])
+    room.minions.append(
+        Minion(
+            minion_id=1,
+            archetype="blob",
+            x=150.0,
+            y=180.0,
+            vx=0.0,
+            vy=0.0,
+            hp=20.0,
+            damage=10.0,
+            speed=52.0,
+        )
+    )
+    level = _single_room_level(room)
+    player = PlayerSimState(room_coord=(0, 0), x=300.0, y=240.0)
+    rng = random.Random(2)
+
+    passed = False
+    for _ in range(120):
+        step_room_simulation(level, player, [], 0.0, 0.0, False, {}, rng, 0.05)
+        if not room.minions:
+            break
+        minion = room.minions[0]
+        assert _circle_clear(minion.x, minion.y, MINION_RADIUS, room.wall_rects)
+        if minion.x > 200.0 or minion.y > 210.0:
+            passed = True
+    assert passed
+
+
+def test_projectile_dies_on_interior_wall() -> None:
+    wall: Rect = (240.0, 100.0, 32.0, 160.0)
+    room = RoomState(coord=(0, 0), wall_rects=[wall])
+    level = _single_room_level(room)
+    player = PlayerSimState(room_coord=(0, 0), x=200.0, y=170.0)
+    projectiles = [Projectile(x=200.0, y=170.0, vx=300.0, vy=0.0, damage=10.0, remaining_range=350.0)]
+    rng = random.Random(3)
+
+    for _ in range(10):
+        step_room_simulation(level, player, projectiles, 0.0, 0.0, False, {}, rng, 0.05)
+        if not projectiles:
+            break
+    assert projectiles == []
+    assert all(not p.alive for p in projectiles)
+
+
+def test_scattered_runes_reflect_and_stay_in_playfield() -> None:
+    wall: Rect = (260.0, 120.0, 32.0, 120.0)
+    room = RoomState(coord=(0, 0), wall_rects=[wall])
+    room.active_runes.append(
+        ActiveRuneDrop(rune_type="RED", x=200.0, y=180.0, vx=300.0, vy=0.0, ttl=20.0)
+    )
+    drop = room.active_runes[0]
+    level = _single_room_level(room)
+    player = PlayerSimState(room_coord=(0, 0), x=100.0, y=60.0)
+    rng = random.Random(4)
+
+    reflected = False
+    for _ in range(60):
+        step_room_simulation(level, player, [], 0.0, 0.0, False, {}, rng, 0.05)
+        if not room.active_runes:
+            break
+        assert 0.0 <= drop.x <= PLAYFIELD_W
+        assert 0.0 <= drop.y <= PLAYFIELD_H
+        if drop.vx < 0.0:
+            reflected = True
+    assert reflected
+    assert room.active_runes
+
+
+def test_effective_wall_rects_drops_revealed_secret_opening() -> None:
+    opening_cover: Rect = (200.0, 4.0, 100.0, 32.0)
+    room = RoomState(coord=(0, 0), secret_doors={"N"}, wall_rects=[opening_cover])
+    assert effective_wall_rects(room, False) == [opening_cover]
+    opened = effective_wall_rects(room, True)
+    assert not any(rx <= 250.0 <= rx + rw and ry <= 20.0 <= ry + rh for rx, ry, rw, rh in opened)
+
+
+def test_wall_rects_do_not_block_door_transition() -> None:
+    lvl = generate_dungeon_level(level_index=0, master_seed=1987)
+    coord, room = next(
+        (c, r)
+        for c, r in lvl.rooms.items()
+        if "N" in r.doors and (c[0], c[1] - 1) in lvl.rooms
+    )
+    player = PlayerSimState(room_coord=coord, x=PLAYFIELD_W * 0.5, y=40.0)
+    rng = random.Random(9)
+
+    transitioned = False
+    for _ in range(30):
+        events = step_room_simulation(lvl, player, [], 0.0, -1.0, False, {}, rng, 0.05)
+        assert _circle_clear(player.x, player.y, PLAYER_RADIUS, effective_wall_rects(room, False))
+        if events.room_changed:
+            transitioned = True
+            break
+
+    assert transitioned
+    assert player.room_coord == (coord[0], coord[1] - 1)
+
+
+def test_combat_sim_has_no_pygame_import() -> None:
+    source = Path(__file__).resolve().parents[1] / "src" / "systems" / "combat_sim.py"
+    text = source.read_text(encoding="utf-8")
+    assert "import pygame" not in text
+    assert "from pygame" not in text
 
 
 def test_ritual_combat_scramble_and_win() -> None:
