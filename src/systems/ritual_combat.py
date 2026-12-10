@@ -15,6 +15,19 @@ from src.core.dungeon_gen import (
 TARGET_WORD = "RANARAMA"
 RUNE_POOL: tuple[RuneType, ...] = ("RED", "BLUE", "GREEN", "GOLD")
 
+RITUAL_MODE_NORMAL = "normal"
+RITUAL_MODE_EASY = "easy"
+
+
+def normalize_ritual_mode(mode: str | None) -> str:
+    """Return the canonical ritual mode; only exactly "easy" is EASY."""
+    return RITUAL_MODE_EASY if mode == RITUAL_MODE_EASY else RITUAL_MODE_NORMAL
+
+
+def adjacent_only_for_mode(mode: str | None) -> bool:
+    """NORMAL swaps adjacent pairs only; EASY allows free two-index swaps."""
+    return normalize_ritual_mode(mode) == RITUAL_MODE_NORMAL
+
 
 @dataclass(slots=True)
 class RitualSession:
@@ -25,9 +38,16 @@ class RitualSession:
     time_remaining: float = 18.0
     max_time: float = 18.0
     outcome: str = "ACTIVE"  # "ACTIVE" | "WON" | "LOST"
+    adjacent_only: bool = False
 
     @classmethod
-    def start(cls, warlock: Warlock, rng: random.Random) -> RitualSession:
+    def start(
+        cls,
+        warlock: Warlock,
+        rng: random.Random,
+        *,
+        adjacent_only: bool = False,
+    ) -> RitualSession:
         letters = list(TARGET_WORD)
         swaps = max(2, warlock.scramble_swaps)
         for _ in range(swaps):
@@ -44,17 +64,44 @@ class RitualSession:
             time_remaining=warlock.ritual_duration,
             max_time=warlock.ritual_duration,
             outcome="ACTIVE",
+            adjacent_only=adjacent_only,
         )
+
+    def _pair_clamped_index(self) -> int:
+        return min(max(self.cursor_index, 0), max(0, len(self.slots) - 2))
 
     def move_cursor(self, delta: int) -> None:
         if self.outcome != "ACTIVE":
             return
-        self.cursor_index = (self.cursor_index + delta) % len(self.slots)
+        n = len(self.slots)
+        if n == 0:
+            return
+        if self.adjacent_only:
+            self.cursor_index = min(max(self.cursor_index + delta, 0), max(0, n - 2))
+        else:
+            self.cursor_index = (self.cursor_index + delta) % n
+
+    def _resolve_after_swap(self) -> str:
+        if "".join(self.slots) == TARGET_WORD:
+            self.outcome = "WON"
+            self.warlock.defeated = True
+            return "WON"
+        return "SWAPPED"
 
     def press_action(self) -> str:
         """Selects first letter or swaps with second letter. Returns event tag."""
         if self.outcome != "ACTIVE":
             return "NONE"
+        if self.adjacent_only:
+            if len(self.slots) < 2:
+                return "NONE"
+            a = self._pair_clamped_index()
+            b = a + 1
+            self.cursor_index = a
+            self.selected_index = None
+            self.slots[a], self.slots[b] = self.slots[b], self.slots[a]
+            return self._resolve_after_swap()
+
         if self.selected_index is None:
             self.selected_index = self.cursor_index
             return "SELECTED"
@@ -66,11 +113,7 @@ class RitualSession:
         self.slots[a], self.slots[b] = self.slots[b], self.slots[a]
         self.selected_index = None
 
-        if "".join(self.slots) == TARGET_WORD:
-            self.outcome = "WON"
-            self.warlock.defeated = True
-            return "WON"
-        return "SWAPPED"
+        return self._resolve_after_swap()
 
     def tick(self, dt: float) -> str:
         if self.outcome != "ACTIVE":

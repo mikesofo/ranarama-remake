@@ -44,16 +44,46 @@ Rect = tuple[float, float, float, float]
 Decoration = tuple[str, float, float]
 DECORATION_KINDS: frozenset[str] = frozenset(
     {
+        # Wall-mounted fixtures (anchored on the floor-facing side of a wall).
         "sconce",
-        "brazier",
         "banner",
+        "shield",
+        "crest",
+        "crossed_swords",
+        "window_glass",
+        "window_slit",
+        # Floor / alcove props (anchored on a reachable cell centre).
+        "brazier",
         "barrel",
         "bookshelf",
         "pedestal",
-        "carpet_crimson",
-        "carpet_blue",
+        "cauldron",
+        "weapon_rack",
+        "chest",
+        "gargoyle",
+        # Multi-tile floor rugs (anchored at the top-left corner of their footprint).
+        "carpet_rug_2x2",
+        "carpet_runner_h",
+        "carpet_runner_v",
     }
 )
+
+# Rug footprints in room-local playfield pixels, keyed by decoration kind.
+_CARPET_SIZES: dict[str, tuple[float, float]] = {
+    "carpet_rug_2x2": (2 * TILE, 2 * TILE),
+    "carpet_runner_h": (2 * TILE, TILE),
+    "carpet_runner_v": (TILE, 2 * TILE),
+}
+
+_WALL_PROP_KINDS: tuple[str, ...] = (
+    "shield",
+    "crest",
+    "crossed_swords",
+    "window_glass",
+    "window_slit",
+)
+_FLOOR_PROP_KINDS: tuple[str, ...] = ("cauldron", "weapon_rack", "chest", "gargoyle")
+_MAX_DECORATIONS = 16
 
 # Fixed quadrant features (col, row, width, height) so every room always has at
 # least one chamber, pillar and alcove regardless of the seed.
@@ -377,28 +407,31 @@ def _place_decorations(
     """Append deterministic, visual-only decorations to ``room.decorations``.
 
     Called after ``room.wall_rects`` exists. Wall props are anchored at wall-face
-    midpoints (art extends toward the floor); floor props at cell centres. Exactly
-    one chamber carpet alternates crimson/blue by room-coordinate parity and every
-    room keeps at least one wall fixture and one alcove prop.
+    midpoints (art extends toward the floor); floor props at cell centres. Multi-tile
+    rugs are anchored at the top-left corner of their footprint. Every room keeps at
+    least one wall fixture and one alcove prop, and the total decoration count stays
+    at or below ``_MAX_DECORATIONS``.
     """
     reach = reachable_floor_cells(room)
     if not reach:
         return
 
     deco: list[Decoration] = []
-    cx_room, cy_room = room.coord
-    carpet_kind = "carpet_crimson" if (cx_room + cy_room) % 2 == 0 else "carpet_blue"
 
     def degree(cell: tuple[int, int]) -> int:
         c, r = cell
         return sum((c + dc, r + dr) in reach for dc, dr in ((1, 0), (-1, 0), (0, 1), (0, -1)))
 
-    # --- Carpets: one per reachable chamber, centred on a 2x2 floor block if any.
+    def _add_rug(kind: str, col: int, row: int) -> None:
+        px = GRID_ORIGIN_X + col * TILE
+        py = GRID_ORIGIN_Y + row * TILE
+        w, h = _CARPET_SIZES[kind]
+        if px < 0 or py < 0 or px + w > PLAYFIELD_W or py + h > PLAYFIELD_H:
+            return
+        deco.append((kind, float(px), float(py)))
+
+    # --- 2x2 chamber rugs anchored at the chosen block's top-left corner.
     for c0, r0, w, h in _CHAMBERS:
-        chamber = {(c, r) for r in range(r0, r0 + h) for c in range(c0, c0 + w)}
-        cells = sorted(cell for cell in reach if cell in chamber)
-        if not cells:
-            continue
         blocks = sorted(
             (c, r)
             for r in range(r0, r0 + h - 1)
@@ -407,23 +440,44 @@ def _place_decorations(
         )
         if blocks:
             c, r = blocks[len(blocks) // 2]
-            bx = GRID_ORIGIN_X + (c + 1) * TILE
-            by = GRID_ORIGIN_Y + (r + 1) * TILE
-        else:
-            mid_x = GRID_ORIGIN_X + (c0 + w / 2.0) * TILE
-            mid_y = GRID_ORIGIN_Y + (r0 + h / 2.0) * TILE
+            _add_rug("carpet_rug_2x2", c, r)
 
-            def _dist(cell: tuple[int, int], mx: float = mid_x, my: float = mid_y) -> float:
-                px, py = cell_center(*cell)
-                return (px - mx) ** 2 + (py - my) ** 2
+    # --- A centre-crossroads rug on the spine 2x2 block (else a runner).
+    cc, cr = CENTER_CELL
+    if all((cc + dc, cr + dr) in reach for dc in (0, 1) for dr in (0, 1)):
+        _add_rug("carpet_rug_2x2", cc, cr)
+    else:
+        _add_rug("carpet_runner_h", cc, cr)
 
-            c, r = min(cells, key=_dist)
-            bx, by = cell_center(c, r)
-        deco.append((carpet_kind, float(bx), float(by)))
+    # --- Branch runners in 2x1 / 1x2 reachable blocks (cap 2, both orientations).
+    runners = 0
+    for bc0, br0, bw, bh in _BRANCHES:
+        if runners >= 2:
+            break
+        horizontal_blocks = sorted(
+            (c, r)
+            for r in range(br0, br0 + bh)
+            for c in range(bc0, bc0 + bw - 1)
+            if (c, r) in reach and (c + 1, r) in reach
+        )
+        vertical_blocks = sorted(
+            (c, r)
+            for r in range(br0, br0 + bh - 1)
+            for c in range(bc0, bc0 + bw)
+            if (c, r) in reach and (c, r + 1) in reach
+        )
+        if horizontal_blocks:
+            c, r = horizontal_blocks[0]
+            _add_rug("carpet_runner_h", c, r)
+            runners += 1
+        elif vertical_blocks:
+            c, r = vertical_blocks[0]
+            _add_rug("carpet_runner_v", c, r)
+            runners += 1
 
     faces = _wall_faces(grid, reach)
 
-    # --- Banners: one per distinct normal on wide interior faces (cap 2).
+    # --- Banners: one per distinct normal on wide interior faces (cap 1).
     banner_set: set[tuple[int, int, int, int]] = set()
     used_normals: set[tuple[int, int]] = set()
     for col, row, dc, dr in faces:
@@ -436,26 +490,65 @@ def _place_decorations(
         banner_set.add((col, row, dc, dr))
         ax, ay = _face_anchor(col, row, dc, dr)
         deco.append(("banner", ax, ay))
-        if len(banner_set) >= 2:
+        if len(banner_set) >= 1:
             break
 
-    # --- Sconces: every 3rd remaining face (cap 4); guarantee >=1 wall fixture.
-    sconce_candidates = [face for face in faces if face not in banner_set]
-    sconces = sconce_candidates[::3][:4]
+    # --- Sconces: south-facing wall cells (floor directly below) whose 16x24 sprite
+    # stays inside the playfield, every 3rd candidate (cap 1).
+    def _sconce_fits(col: int, row: int) -> bool:
+        ax, ay = _face_anchor(col, row, 0, 1)
+        return ax - 8 >= 0 and ay - 12 >= 0 and ax + 8 <= PLAYFIELD_W and ay + 12 <= PLAYFIELD_H
+
+    sconce_candidates = [
+        face
+        for face in faces
+        if face not in banner_set
+        and face[2] == 0
+        and face[3] == 1
+        and _sconce_fits(face[0], face[1])
+    ]
+    sconces = sconce_candidates[::3][:1]
     if not sconces and sconce_candidates:
         sconces = sconce_candidates[:1]
+    sconce_set: set[tuple[int, int, int, int]] = set(sconces)
     for col, row, dc, dr in sconces:
         ax, ay = _face_anchor(col, row, dc, dr)
         deco.append(("sconce", ax, ay))
 
-    # --- Braziers: perpendicular floor corners adjacent to wall (cap 2).
+    # --- Heraldic / window wall props: only faces with solid, in-bounds span
+    # neighbours so art never clips into a door or the room border.
+    def _span_solid(col: int, row: int, dc: int, dr: int) -> bool:
+        if dc == 0:
+            neighbours = ((col - 1, row), (col + 1, row))
+        else:
+            neighbours = ((col, row - 1), (col, row + 1))
+        return all(
+            0 <= c < GRID_W and 0 <= r < GRID_H and grid[r][c] for c, r in neighbours
+        )
+
+    wall_prop_faces = [
+        face
+        for face in faces
+        if face not in banner_set and face not in sconce_set and _span_solid(*face)
+    ]
+    wall_kinds = list(_WALL_PROP_KINDS)
+    rng.shuffle(wall_kinds)
+    for kind in wall_kinds[:2]:
+        if not wall_prop_faces:
+            break
+        face = rng.choice(wall_prop_faces)
+        wall_prop_faces.remove(face)
+        ax, ay = _face_anchor(*face)
+        deco.append((kind, ax, ay))
+
+    # --- Braziers: perpendicular floor corners adjacent to wall (cap 1).
     corners = [
         cell
         for cell in sorted(reach)
         if degree(cell) == 2
         and _is_perpendicular_corner(cell, reach)
     ]
-    brazier_cells = corners[:2]
+    brazier_cells = corners[:1]
     for cell in brazier_cells:
         bx, by = cell_center(*cell)
         deco.append(("brazier", float(bx), float(by)))
@@ -486,7 +579,39 @@ def _place_decorations(
         bx, by = cell_center(*cell)
         deco.append(("pedestal", float(bx), float(by)))
 
-    room.decorations.extend(deco)
+    # --- Extra floor props, budgeted so the room never exceeds _MAX_DECORATIONS.
+    wall_adjacent = [
+        cell
+        for cell in sorted(reach)
+        if any(_grid_is_wall(grid, cell[0] + dc, cell[1] + dr)
+               for dc, dr in ((1, 0), (-1, 0), (0, 1), (0, -1)))
+    ]
+    chamber_cells = [cell for cell in sorted(reach) if cell in _CHAMBER_CELLS]
+    prop_pools: dict[str, list[tuple[int, int]]] = {
+        "cauldron": [cell for cell in corners if cell not in used_cells],
+        "weapon_rack": [cell for cell in wall_adjacent if cell not in used_cells],
+        "chest": [cell for cell in (alcove_dead or dead_ends) if cell not in used_cells],
+        "gargoyle": [
+            cell for cell in (chamber_cells or corners) if cell not in used_cells
+        ],
+    }
+    floor_kinds = list(_FLOOR_PROP_KINDS)
+    rng.shuffle(floor_kinds)
+    for kind in floor_kinds:
+        if len(deco) >= _MAX_DECORATIONS:
+            break
+        pool = prop_pools.get(kind, [])
+        if not pool:
+            continue
+        cell = rng.choice(pool)
+        used_cells.add(cell)
+        for other in prop_pools.values():
+            if cell in other:
+                other.remove(cell)
+        bx, by = cell_center(*cell)
+        deco.append((kind, float(bx), float(by)))
+
+    room.decorations.extend(deco[:_MAX_DECORATIONS])
 
 
 def _is_perpendicular_corner(

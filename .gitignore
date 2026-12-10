@@ -9,3 +9,9 @@ ai/reports/
 ai/reviews/
 ai/archive/
 savegame_ranarama.json
+
+savegame_ranarama.json
+.kilo/
+ai/
+AGENTS.md
+kilo.jsonc

@@ -1,12 +1,14 @@
 from __future__ import annotations
 
+import math
+
 import pygame
 
 from src.core.dungeon_gen import DungeonLevel
 from src.core.energy_system import EnergyLoadoutState, SpellCategory
 from src.systems.combat_sim import PlayerSimState
 from src.systems.glyph_system import can_craft_spell
-from src.systems.ritual_combat import RitualSession
+from src.systems.ritual_combat import TARGET_WORD, RitualSession
 
 CATEGORIES: tuple[SpellCategory, ...] = ("power", "offensive", "defensive", "effect")
 
@@ -15,38 +17,132 @@ class OverlayRenderer:
     def __init__(self) -> None:
         self.font_sm = pygame.font.SysFont("monospace", 10, bold=True)
         self.font_lg = pygame.font.SysFont("monospace", 18, bold=True)
+        # Render-only lock-spark state for the ritual overlay (D3: no core/systems state).
+        self._last_matched: int = 0
+        self._lock_spark_tick: int = -10_000
 
-    def draw_ritual(self, surface: pygame.Surface, session: RitualSession) -> None:
-        box = pygame.Rect(40, 64, 400, 232)
-        pygame.draw.rect(surface, (18, 14, 28), box)
-        pygame.draw.rect(surface, (208, 96, 248), box, 2)
+    def _ritual_stone_rects(self, session: RitualSession) -> list[pygame.Rect]:
+        rects: list[pygame.Rect] = []
+        for idx in range(len(session.slots)):
+            rects.append(pygame.Rect(148 + idx * 44, 258, 36, 42))
+        return rects
 
-        self._center_text(surface, f"RITUAL COMBAT - {session.warlock.name.upper()}", 82, (248, 216, 64))
-        self._center_text(surface, "UNSCRAMBLE THE WORD OF POWER", 104, (190, 198, 220))
+    @staticmethod
+    def _ritual_pair_index(session: RitualSession) -> int:
+        return min(max(session.cursor_index, 0), max(0, len(session.slots) - 2))
 
-        bar = pygame.Rect(80, 126, 320, 12)
-        pygame.draw.rect(surface, (40, 32, 52), bar)
-        ratio = max(0.0, min(1.0, session.time_remaining / max(0.1, session.max_time)))
-        pygame.draw.rect(surface, (232, 64, 96), (bar.x + 1, bar.y + 1, int((bar.width - 2) * ratio), 10))
-        pygame.draw.rect(surface, (220, 220, 235), bar, 1)
+    def _draw_ritual_pair_bracket(
+        self, surface: pygame.Surface, rects: list[pygame.Rect], pair: int
+    ) -> None:
+        if len(rects) < 2:
+            return
+        a, b = rects[pair], rects[pair + 1]
+        bracket = pygame.Rect(a.left - 3, a.top - 3, b.right - a.left + 6, a.height + 6)
+        pygame.draw.rect(surface, (248, 216, 64), bracket, 2, border_radius=6)
+        mid = (a.right + b.left) // 2
+        pygame.draw.line(
+            surface, (248, 216, 64), (mid, bracket.top), (mid, bracket.bottom), 2
+        )
+        for label, rect in (("L1", a), ("L2", b)):
+            img = self.font_sm.render(label, True, (248, 216, 64))
+            surface.blit(img, img.get_rect(centerx=rect.centerx, y=302))
 
-        start_x = 88
+    def draw_ritual(
+        self,
+        surface: pygame.Surface,
+        session: RitualSession,
+        sprites,
+        ticks: int = 0,
+    ) -> None:
+        surface.blit(sprites.build_chamber_backdrop(640, 360), (0, 0))
+
+        pentagram = sprites.build_pentagram_floor(120, (ticks // 12) % 12)
+        surface.blit(pentagram, pentagram.get_rect(center=(320, 210)))
+
+        for px in (150, 490):
+            plinth = sprites.build_plinth(120, 22)
+            surface.blit(plinth, plinth.get_rect(midbottom=(px, 246)))
+
+        total = max(1, len(TARGET_WORD))
+        matched = sum(
+            1
+            for i, ch in enumerate(session.slots)
+            if i < len(TARGET_WORD) and ch == TARGET_WORD[i]
+        )
+        progress = matched / total
+        time_ratio = max(0.0, min(1.0, session.time_remaining / max(0.1, session.max_time)))
+        frame = (ticks // 6) % 4
+
+        # Lock-spark state machine (reset when a new session starts at a lower match).
+        if matched < self._last_matched:
+            self._lock_spark_tick = -10_000
+        elif matched > self._last_matched:
+            self._lock_spark_tick = ticks
+        self._last_matched = matched
+        spark_elapsed = ticks - self._lock_spark_tick
+        spark_active = 0 <= spark_elapsed < 16
+
+        beam = sprites.build_ritual_beam(progress, time_ratio, frame)
+        surface.blit(beam, beam.get_rect(center=(320, 158)))
+
+        frog = sprites.get_player_frames(facing="E")[(ticks // 10) % 4]
+        surface.blit(frog, frog.get_rect(midbottom=(150, 238)))
+        warlock = sprites.get_warlock_frames(session.warlock.tier)[(ticks // 10) % 4]
+        surface.blit(warlock, warlock.get_rect(midbottom=(490, 238)))
+
+        for bx in (60, 580):
+            halo = sprites.build_glow_halo(18)
+            surface.blit(halo, halo.get_rect(center=(bx, 236)))
+            brazier = sprites.build_brazier((ticks // 5 + bx) % 3)
+            surface.blit(brazier, brazier.get_rect(midbottom=(bx, 252)))
+
+        banner = pygame.Rect(40, 6, 560, 30)
+        pygame.draw.rect(surface, (18, 18, 30), banner, border_radius=6)
+        pygame.draw.rect(surface, (248, 216, 64), banner, 2, border_radius=6)
+        title = self.font_lg.render(
+            f"ARCANE DUEL - {session.warlock.name.upper()}", True, (248, 216, 64)
+        )
+        surface.blit(title, title.get_rect(center=(320, 21)))
+
+        mana = sprites.build_mana_bar(time_ratio, (ticks // 6) % 8)
+        surface.blit(mana, mana.get_rect(midtop=(320, 44)))
+
+        rects = self._ritual_stone_rects(session)
         for idx, ch in enumerate(session.slots):
-            slot_rect = pygame.Rect(start_x + idx * 38, 162, 32, 42)
-            bg = (48, 40, 72)
-            border = (140, 148, 176)
-            if session.selected_index == idx:
-                bg = (148, 48, 72)
-                border = (248, 216, 64)
-            elif session.cursor_index == idx:
-                border = (72, 232, 232)
+            locked = idx < len(TARGET_WORD) and ch == TARGET_WORD[idx]
+            if session.adjacent_only:
+                stone = sprites.build_runestone(ch, locked, False, False, frame)
+            else:
+                stone = sprites.build_runestone(
+                    ch,
+                    locked,
+                    session.selected_index == idx,
+                    session.cursor_index == idx,
+                    frame,
+                )
+            rect = rects[idx]
+            surface.blit(stone, rect)
+            if locked and spark_active:
+                for s in range(6):
+                    ang = math.tau * s / 6 + spark_elapsed * 0.4
+                    rad = 18 + (spark_elapsed % 8)
+                    sx = rect.centerx + int(math.cos(ang) * rad)
+                    sy = rect.centery + int(math.sin(ang) * rad)
+                    pygame.draw.circle(surface, (255, 240, 170), (sx, sy), 1)
 
-            pygame.draw.rect(surface, bg, slot_rect)
-            pygame.draw.rect(surface, border, slot_rect, 2)
-            glyph = self.font_lg.render(ch, True, (255, 255, 255))
-            surface.blit(glyph, glyph.get_rect(center=slot_rect.center))
+        if session.adjacent_only:
+            self._draw_ritual_pair_bracket(
+                surface, rects, self._ritual_pair_index(session)
+            )
+            footer = "[LEFT/RIGHT] MOVE PAIR   [E/SPACE] SWAP PAIR"
+        else:
+            footer = "[LEFT/RIGHT] MOVE   [E/SPACE] SELECT & SWAP"
+        self._center_text(surface, footer, 330, (160, 224, 180), centerx=320)
 
-        self._center_text(surface, "[LEFT/RIGHT] MOVE   [E/SPACE] SELECT & SWAP", 232, (160, 224, 180))
+        if session.outcome == "WON":
+            self._center_text(surface, "WORD OF POWER RESTORED!", 186, (96, 232, 136), centerx=320)
+        elif session.outcome == "LOST":
+            self._center_text(surface, "THE RITUAL FAILS...", 186, (232, 64, 96), centerx=320)
 
     def draw_sorcery(
         self,
@@ -158,6 +254,7 @@ class OverlayRenderer:
         msg: str,
         y: int,
         color: tuple[int, int, int],
+        centerx: int = 240,
     ) -> None:
         img = self.font_sm.render(msg, True, color)
-        surface.blit(img, img.get_rect(centerx=240, y=y))
+        surface.blit(img, img.get_rect(centerx=centerx, y=y))

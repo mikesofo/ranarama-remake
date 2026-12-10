@@ -23,109 +23,85 @@ PALETTE: dict[str, tuple[int, int, int, int]] = {
     "M": (136, 84, 52, 255),
 }
 
-# Warm 1987 castle/tower-keep tile palette (sandstone ashlar + granite pavers).
-# Kept separate from PALETTE so entity colours and the HUD are untouched.
-_WARM_WALL: tuple[tuple[int, int, int], ...] = (
-    (150, 120, 92),
-    (138, 110, 84),
-    (160, 132, 102),
-    (144, 116, 90),
-    (156, 128, 98),
-    (132, 106, 82),
-    (164, 136, 106),
-    (148, 122, 94),
+# Cold slate-blue / limestone keep masonry, deliberately distinct from the warm
+# sandy-ochre flagstone floor ramp below. Kept separate from PALETTE so entity
+# colours and the HUD are untouched.
+_KEEP_WALL: tuple[tuple[int, int, int], ...] = (
+    (64, 74, 92),
+    (58, 68, 86),
+    (70, 80, 98),
+    (60, 70, 88),
+    (66, 76, 94),
+    (54, 64, 82),
+    (72, 82, 100),
+    (62, 72, 90),
 )
 _WARM_FLOOR: tuple[tuple[int, int, int], ...] = (
-    (104, 92, 78),
-    (96, 86, 74),
-    (110, 98, 82),
-    (100, 90, 76),
-    (108, 96, 80),
-    (92, 82, 70),
-    (112, 100, 84),
-    (98, 88, 74),
+    (116, 96, 70),
+    (108, 90, 66),
+    (124, 104, 78),
+    (112, 94, 68),
+    (120, 100, 74),
+    (104, 86, 62),
+    (126, 106, 80),
+    (110, 92, 66),
 )
 _CARPET_TINTS: dict[str, tuple[tuple[int, int, int], tuple[int, int, int]]] = {
     "crimson": ((122, 26, 38), (72, 14, 24)),
     "blue": ((32, 52, 132), (16, 26, 84)),
 }
 _GOLD: tuple[int, int, int] = (212, 172, 64)
+_HERALDIC_COLORS: dict[str, tuple[tuple[int, int, int], tuple[int, int, int]]] = {
+    "crimson": ((150, 30, 44), (92, 18, 28)),
+    "blue": ((32, 64, 156), (18, 36, 96)),
+    "gold": ((196, 152, 44), (128, 96, 26)),
+    "emerald": ((28, 132, 78), (16, 82, 48)),
+}
 
-_FROG_IDLE_0 = [
-    "....KK....KK....",
-    "...KWWK..KWWK...",
-    "...KWKWKKWKWK...",
-    "..KGGGGGGGGGGK..",
-    ".KGGGGGGGGGGGGK.",
-    ".KGGYGGGGGGYGGK.",
-    "KGGGGGGGGGGGGGGK",
-    "KggggGGGGGGggggK",
-    ".KggggggggggggK.",
-    "KKKggggggggggKKK",
-    "KggKggggggggKggK",
-    "KggK.KKKKKK.KggK",
-    ".KK..KggggK..KK.",
-    "....KggKKggK....",
-    "...KKK....KKK...",
-    "................",
+def _center_grid(rows: list[str], width: int = 24, height: int = 24) -> list[str]:
+    """Pad short ASCII rows and rows-count out to a fixed ``width`` x ``height``."""
+    out: list[str] = []
+    for row in rows:
+        row = row[:width]
+        left = (width - len(row)) // 2
+        out.append("." * left + row + "." * (width - left - len(row)))
+    pad_top = (height - len(out)) // 2
+    pad_bottom = height - len(out) - pad_top
+    return ["." * width] * max(0, pad_top) + out + ["." * width] * max(0, pad_bottom)
+
+
+# Mervyn the Frog is authored on a 24x24 source grid (rendered through ``scale``).
+# A 3/4-perspective wizard-frog: black eyes with yellow pupils, a spotted green
+# back and webbed feet, so every facing reads distinctly once oriented.
+_FROG_BODY = [
+    "........KKKKKKKK........",
+    "......KKGGGGGGGGKK......",
+    ".....KGGKGGGGGGKGGK.....",
+    "....KGGKYYGGGGYYKGGK....",
+    "....KGGKKKKGGKKKKGGK....",
+    "....KGGGGGGGGGGGGGGK....",
+    "...KGGGgGGGGGGGGgGGGK...",
+    "...KGGggGGGGGGGGggGGK...",
+    "..KGGGgGGGGGGGGGGGgGGK..",
+    "..KGGGGGGGGGGGGGGGGGGK..",
+    "..KGGgGGGGGGGGGGGGgGGK..",
+    "..KGGGGGGGGGGGGGGGGGGK..",
+    "..KggGGGGGGGGGGGGGGggK..",
+    "...KggggggggggggggggK...",
+    "...KGGGGGGGGGGGGGGGGK...",
+    "..KGGKGGGGGGGGGGGGKGGK..",
+    "..KGGK.KKKKKKKKKK.KGGK..",
+    "..KKK..KGGGGGGGGGK.KKK..",
+    "......KGK.KKKK.KGK......",
+    ".....KKKKK....KKKKK.....",
 ]
 
-_FROG_IDLE_1 = [
-    "................",
-    "....KK....KK....",
-    "...KWWK..KWWK...",
-    "...KWKWKKWKWK...",
-    "..KGGGGGGGGGGK..",
-    ".KGGGGGGGGGGGGK.",
-    ".KGGYGGGGGGYGGK.",
-    "KGGGGGGGGGGGGGGK",
-    "KggggGGGGGGggggK",
-    ".KggggggggggggK.",
-    "KKKggggggggggKKK",
-    "KggK.KKKKKK.KggK",
-    "KggK.KggggK.KggK",
-    ".KK.KggKKggK.KK.",
-    "....KKK..KKK....",
-    "................",
-]
-
-_FROG_HOP_0 = [
-    "................",
-    "....KK....KK....",
-    "...KWWK..KWWK...",
-    "...KWKWKKWKWK...",
-    "..KGGGGGGGGGGK..",
-    ".KGGGGGGGGGGGGK.",
-    ".KGGYGGGGGGYGGK.",
-    "KGGGGGGGGGGGGGGK",
-    "KggggGGGGGGggggK",
-    ".KggggggggggggK.",
-    "KKKggggggggggKKK",
-    "KggKggggggggKggK",
-    "KggKKKKKKKKKKggK",
-    ".KKKggggggggKKK.",
-    "...KKggggggKK...",
-    "................",
-]
-
-_FROG_HOP_1 = [
-    "....KK....KK....",
-    "...KWWK..KWWK...",
-    "...KWKWKKWKWK...",
-    "..KGGGGGGGGGGK..",
-    ".KGGGGGGGGGGGGK.",
-    ".KGGYGGGGGGYGGK.",
-    "KGGGGGGGGGGGGGGK",
-    "KggggGGGGGGggggK",
-    ".KggggggggggggK.",
-    "KKKggggggggggKKK",
-    "KggKggggggggKggK",
-    "KggK.KKKKKK.KggK",
-    "KggK.KggggK.KggK",
-    ".KK..KggggK..KK.",
-    "..KKK.KggK.KKK..",
-    "......KKKK......",
-]
+_FROG_PLAYER_FRAMES: tuple[list[str], ...] = (
+    _center_grid(_FROG_BODY),
+    _center_grid(["." * 20] + _FROG_BODY[:-1]),
+    _center_grid(["." * 20, "." * 20] + _FROG_BODY),
+    _center_grid(_FROG_BODY[:-2] + ["." * 20, "." * 20]),
+)
 
 _WARLOCK_0 = [
     "......KKKK......",
@@ -302,18 +278,29 @@ class SpriteFactory:
 
     @staticmethod
     def _orient(surf: pygame.Surface, facing: str) -> pygame.Surface:
-        """Return ``surf`` reoriented for a compass facing using flip/rotate only."""
-        if facing == "S":
-            return surf
-        if facing == "N":
-            return pygame.transform.rotate(surf, 180)
-        if facing == "E":
-            return pygame.transform.rotate(surf, -90)
-        if facing == "W":
-            return pygame.transform.flip(pygame.transform.rotate(surf, -90), True, False)
-        angles = {"NE": -135, "NW": 135, "SE": -45, "SW": 45}
-        rotated = pygame.transform.rotate(surf, angles[facing])
-        return pygame.transform.scale(rotated, surf.get_size())
+        """Reorient for a compass facing with flips plus a subtle 1px lean.
+
+        No 90/180-degree rotation is used: each facing is a distinct combination of
+        horizontal/vertical flip and a deterministic sub-tile shift, so all eight
+        facings keep unique first frames.
+        """
+        params: dict[str, tuple[bool, bool, int, int]] = {
+            "S": (False, False, 0, 1),
+            "N": (False, True, 0, -1),
+            "E": (True, False, 1, 0),
+            "W": (True, True, -1, 0),
+            "NE": (True, False, 1, -1),
+            "NW": (False, True, -1, -1),
+            "SE": (False, False, 1, 1),
+            "SW": (True, True, -1, 1),
+        }
+        flip_x, flip_y, dx, dy = params.get(facing, (False, False, 0, 0))
+        out = pygame.transform.flip(surf, flip_x, flip_y) if (flip_x or flip_y) else surf.copy()
+        if dx or dy:
+            shifted = pygame.Surface(surf.get_size(), flags=pygame.SRCALPHA)
+            shifted.blit(out, (dx, dy))
+            out = shifted
+        return out
 
     @staticmethod
     def _burst_surface(size: int, color: tuple[int, int, int, int]) -> pygame.Surface:
@@ -380,14 +367,31 @@ class SpriteFactory:
         return self._cache[key]
 
     def get_player_frames(
-        self, facing: str = "S", moving: bool = False, flashing: bool = False
+        self,
+        facing: str = "S",
+        moving: bool = False,
+        flashing: bool = False,
+        attacking: bool = False,
     ) -> list[pygame.Surface]:
         facing = (facing or "S").upper()
         if facing not in ("N", "S", "E", "W", "NE", "NW", "SE", "SW"):
             facing = "S"
-        grids = (_FROG_IDLE_0, _FROG_IDLE_1, _FROG_HOP_0, _FROG_HOP_1)
         frames: list[pygame.Surface] = []
-        for idx, grid in enumerate(grids):
+        if attacking:
+            for idx in range(4):
+                key = (f"player_cast_{idx}_{facing}_{int(flashing)}", self.scale)
+                if key not in self._cache:
+                    pal = dict(PALETTE)
+                    if flashing:
+                        pal["G"] = (248, 64, 64, 255)
+                        pal["g"] = (248, 224, 64, 255)
+                    surf = _render_ascii_grid(_FROG_PLAYER_FRAMES[0], pal, self.scale)
+                    self._draw_cast_bolt(surf, idx, moving)
+                    self._cache[key] = self._orient(self._finish_entity(surf), facing)
+                frames.append(self._cache[key])
+            return frames
+
+        for idx, grid in enumerate(_FROG_PLAYER_FRAMES):
             key = (f"player_{idx}_{facing}_{int(flashing)}", self.scale)
             if key not in self._cache:
                 pal = dict(PALETTE)
@@ -398,6 +402,33 @@ class SpriteFactory:
                 self._cache[key] = self._orient(base, facing)
             frames.append(self._cache[key])
         return frames
+
+    def _draw_cast_bolt(self, surf: pygame.Surface, idx: int, moving: bool) -> None:
+        """Draw a south-facing arcane bolt on an entity surface (before orienting)."""
+        w, h = surf.get_size()
+        scale = max(1, self.scale)
+        cx = w // 2
+        base_y = h - 10 * scale
+        lengths = (2, 5, 7, 4)
+        length = lengths[idx % 4] * scale
+        if moving:
+            length += scale
+        color = (96, 244, 240, 255) if idx != 2 else (248, 216, 64, 255)
+        if idx == 3:
+            color = (144, 220, 220, 200)
+        pygame.draw.line(surf, color, (cx, base_y), (cx, base_y + length), max(1, scale))
+        pygame.draw.circle(
+            surf, (255, 255, 255, 235), (cx, base_y + length), max(1, scale)
+        )
+        if idx in (1, 2):
+            for side in (-1, 1):
+                pygame.draw.line(
+                    surf,
+                    (96, 244, 240, 200),
+                    (cx + side * 2 * scale, base_y + length - 2 * scale),
+                    (cx + side * 4 * scale, base_y + length),
+                    max(1, scale),
+                )
 
     def get_cast_flash(self, tier: int = 1) -> pygame.Surface:
         key = (f"cast_flash_t{tier}", self.scale)
@@ -416,10 +447,17 @@ class SpriteFactory:
             self._cache[key] = self._burst_surface(14 * self.scale, color)
         return self._cache[key]
 
+    @staticmethod
+    def _white_flash(frame: pygame.Surface) -> pygame.Surface:
+        """Return a brightened copy used for the brief damage hit-flash."""
+        out = frame.copy()
+        out.fill((120, 120, 120), special_flags=pygame.BLEND_RGB_ADD)
+        return out
+
     def get_enemy_frames(
-        self, archetype: str, frightened: bool = False
+        self, archetype: str, frightened: bool = False, hit: bool = False
     ) -> list[pygame.Surface]:
-        key = (f"enemy_frames_{archetype}_{int(frightened)}", self.scale)
+        key = (f"enemy_frames_{archetype}_{int(frightened)}_{int(hit)}", self.scale)
         if key in self._cache:
             return self._cache[key]
 
@@ -436,25 +474,56 @@ class SpriteFactory:
                 grid = _MINION_SKULL
         base = self._finish_entity(_render_ascii_grid(grid, pal, self.scale))
         w, h = base.get_size()
+        scale = max(1, self.scale)
 
         frames: list[pygame.Surface]
         if archetype == "blade":
             frames = []
-            for angle in (0, 45, 90, 135):
+            for angle in (0, 30, 60, 90):
                 rotated = pygame.transform.rotate(base, angle)
-                frames.append(pygame.transform.scale(rotated, (w, h)))
+                rotated = pygame.transform.scale(rotated, (w, h))
+                if angle:
+                    motion = pygame.Surface((w, h), flags=pygame.SRCALPHA)
+                    pygame.draw.circle(
+                        motion,
+                        (196, 240, 255, 90),
+                        (w // 2, h // 2),
+                        max(2, w // 2 - scale),
+                        width=max(1, scale),
+                    )
+                    motion.blit(rotated, (0, 0))
+                    rotated = motion
+                frames.append(rotated)
         elif archetype == "blob":
-            frames = [
-                base,
-                pygame.transform.scale(base, (int(w * 1.16), max(1, int(h * 0.86)))),
-                pygame.transform.scale(base, (max(1, int(w * 0.88)), int(h * 1.14))),
-            ]
+            scales = ((1.0, 1.0), (1.16, 0.86), (0.88, 1.14), (1.08, 0.92))
+            frames = []
+            for i, (sx, sy) in enumerate(scales):
+                squished = pygame.transform.scale(
+                    base, (max(1, int(w * sx)), max(1, int(h * sy)))
+                )
+                bw, bh = squished.get_size()
+                bubble = squished.copy()
+                for b in range(2):
+                    bx = (bw // 4) + (i * scale + b * 3 * scale) % max(1, bw // 2)
+                    by = max(2, bh // 3 - (b + i) % 3 * scale)
+                    pygame.draw.circle(
+                        bubble, (240, 255, 240, 190), (bx, by), max(1, scale)
+                    )
+                frames.append(bubble)
         else:
-            frames = [
-                base,
-                pygame.transform.scale(base, (w, max(1, h - max(1, self.scale)))),
-                pygame.transform.scale(base, (w, h + max(1, self.scale))),
-            ]
+            frames = []
+            for i in range(4):
+                bobbing = pygame.Surface((w, h), flags=pygame.SRCALPHA)
+                bobbing.blit(base, (0, (0, -scale, 0, scale)[i]))
+                for ex in (int(w * 0.36), int(w * 0.64)):
+                    glow_r = max(1, scale + (i // 2))
+                    pygame.draw.circle(
+                        bobbing, (255, 64, 80, 220), (ex, int(h * 0.34)), glow_r
+                    )
+                frames.append(bobbing)
+
+        if hit:
+            frames = [self._white_flash(frame) for frame in frames]
         self._cache[key] = frames
         return frames
 
@@ -471,28 +540,27 @@ class SpriteFactory:
         ]
         primary, secondary = robe_colors[(max(1, tier) - 1) % len(robe_colors)]
         frames: list[pygame.Surface] = []
-        for idx, grid in enumerate((_WARLOCK_0, _WARLOCK_1)):
+        for idx in range(4):
             key = (f"warlock_t{tier}_{idx}", self.scale)
             if key not in self._cache:
                 pal = dict(PALETTE)
                 pal["P"] = primary
                 pal["p"] = secondary
-                base = self._finish_entity(_render_ascii_grid(grid, pal, self.scale))
-                self._cache[key] = base
+                grid = _WARLOCK_0 if idx % 2 == 0 else _WARLOCK_1
+                base = _render_ascii_grid(grid, pal, self.scale)
+                w, h = base.get_size()
+                hover = pygame.Surface((w, h), flags=pygame.SRCALPHA)
+                hover.blit(base, (0, (0, -1, 0, 1)[idx] * max(1, self.scale)))
+                glow = self._burst_surface(
+                    (9 + idx % 2) * self.scale,
+                    (primary[0], primary[1], primary[2], 190 + idx * 10),
+                )
+                staff_x = int(13 * self.scale)
+                staff_y = int(9 * self.scale)
+                hover.blit(glow, glow.get_rect(center=(staff_x, staff_y)))
+                self._cache[key] = self._finish_entity(hover)
             frames.append(self._cache[key])
-
-        glow_key = (f"warlock_glow_t{tier}", self.scale)
-        if glow_key not in self._cache:
-            glow = self._burst_surface(10 * self.scale, (primary[0], primary[1], primary[2], 210))
-            staff_x = int(13 * self.scale)
-            staff_y = int(9 * self.scale)
-            glowing: list[pygame.Surface] = []
-            for base in frames:
-                surf = base.copy()
-                surf.blit(glow, glow.get_rect(center=(staff_x, staff_y)))
-                glowing.append(surf)
-            self._cache[glow_key] = glowing
-        return frames + self._cache[glow_key]
+        return frames
 
     def get_nest_sprite(self, damaged: bool = False) -> pygame.Surface:
         key = (f"nest_{int(damaged)}", self.scale)
@@ -659,24 +727,30 @@ class SpriteFactory:
     def build_stone_wall_tile(
         self, level_index: int = 0, variant: int = 0
     ) -> pygame.Surface:
-        """A warm 32x32 ashlar block: offset courses, 1px mortar, TL lit / BR shaded."""
+        """A cold 32x32 slate ashlar block: offset courses, charcoal mortar.
+
+        Top/left edges catch a silver-grey bevel while the bottom/right edges sink
+        into shade, and a heavy crenellated cap crowns the block so walls read as
+        raised cold masonry above the warm floor.
+        """
         key = (f"stone_wall_{level_index}_{variant}", 1)
         if key not in self._cache:
             size = 32
-            base = _WARM_WALL[(level_index + variant) % len(_WARM_WALL)]
+            base = _KEEP_WALL[(level_index + variant) % len(_KEEP_WALL)]
             surf = pygame.Surface((size, size))
             surf.fill(base)
-            mortar = tuple(max(0, c - 44) for c in base)
-            hi = tuple(min(255, c + 34) for c in base)
-            hi2 = tuple(min(255, c + 18) for c in base)
-            lo = tuple(max(0, c - 26) for c in base)
-            # 1px mortar frame.
+            mortar = (18, 20, 26)
+            hi = (168, 176, 192)
+            hi2 = tuple(min(255, c + 22) for c in base)
+            lo = tuple(max(0, c - 30) for c in base)
+            lo2 = tuple(max(0, c - 46) for c in base)
+            # 1px charcoal mortar frame.
             pygame.draw.rect(surf, mortar, pygame.Rect(0, 0, size, size), 1)
-            # Top-left highlight, bottom-right shadow.
+            # Top-left silver highlight, bottom-right shade.
             pygame.draw.line(surf, hi, (1, 1), (size - 2, 1))
             pygame.draw.line(surf, hi2, (1, 1), (1, size - 2))
             pygame.draw.line(surf, lo, (1, size - 2), (size - 2, size - 2))
-            pygame.draw.line(surf, lo, (size - 2, 1), (size - 2, size - 2))
+            pygame.draw.line(surf, lo2, (size - 2, 1), (size - 2, size - 2))
             # Staggered offset course: mid mortar line + a vertical joint per course.
             mid = size // 2
             pygame.draw.line(surf, mortar, (1, mid), (size - 2, mid))
@@ -684,36 +758,47 @@ class SpriteFactory:
             pygame.draw.line(surf, mortar, (upper_joint, 1), (upper_joint, mid))
             lower_joint = (3 * size) // 4 if variant % 2 == 0 else size // 4
             pygame.draw.line(surf, mortar, (lower_joint, mid), (lower_joint, size - 2))
-            crack = tuple(max(0, c - 58) for c in base)
+            # Heavy crenellated cap: an iron-stone band with raised merlons.
+            cap_h = 5
+            pygame.draw.rect(surf, (40, 44, 54), pygame.Rect(1, 1, size - 2, cap_h))
+            pygame.draw.line(surf, hi, (1, 1), (size - 2, 1))
+            pygame.draw.line(surf, lo2, (1, 1 + cap_h), (size - 2, 1 + cap_h))
+            for mx in range(2, size - 3, 7):
+                pygame.draw.rect(surf, (52, 58, 70), pygame.Rect(mx, 1, 4, cap_h + 1))
+                pygame.draw.line(surf, hi2, (mx, 1), (mx + 3, 1))
+            crack = (34, 38, 48)
             _draw_cracks(surf, crack, level_index * 131 + variant * 977 + 17, size)
             self._cache[key] = surf
         return self._cache[key]
 
     def build_pillar_cap(self, variant: int = 0) -> pygame.Surface:
-        """A 32x32 SRCALPHA crenellated cap overlay for interior pillar cells."""
-        key = (f"pillar_cap_{variant}", 1)
+        """A 32x32 SRCALPHA cold slate cap with a bright silver-grey top bevel."""
+        key = (f"pillar_cap_{variant}", 2)
         if key not in self._cache:
             size = 32
             surf = pygame.Surface((size, size), flags=pygame.SRCALPHA)
-            stone = (112, 92, 70, 255)
-            hi = (168, 138, 104, 255)
-            lo = (72, 58, 44, 255)
+            stone = _KEEP_WALL[variant % len(_KEEP_WALL)]
+            hi = (150, 160, 182)
+            silver = (204, 210, 224)
+            lo = tuple(max(0, c - 26) for c in stone)
             # Chamfered cap slab across the top third.
-            cap_h = 11
-            pygame.draw.rect(surf, stone, pygame.Rect(1, 2, size - 2, cap_h))
-            pygame.draw.line(surf, hi, (2, 2), (size - 3, 2))
-            pygame.draw.line(surf, lo, (2, 2 + cap_h), (size - 3, 2 + cap_h))
-            pygame.draw.line(surf, hi, (1, 2), (1, 2 + cap_h))
-            pygame.draw.line(surf, lo, (size - 2, 2), (size - 2, 2 + cap_h))
-            # Three merlons poking up.
+            cap_h = 12
+            pygame.draw.rect(surf, (*stone, 255), pygame.Rect(1, 3, size - 2, cap_h))
+            # Bright silver-grey top row reads lighter than the slate body.
+            pygame.draw.rect(surf, (*silver, 255), pygame.Rect(1, 0, size - 2, 3))
+            pygame.draw.line(surf, hi, (1, 3), (size - 2, 3))
+            pygame.draw.line(surf, lo, (1, 3 + cap_h), (size - 2, 3 + cap_h))
+            pygame.draw.line(surf, hi, (1, 3), (1, 3 + cap_h))
+            pygame.draw.line(surf, lo, (size - 2, 3), (size - 2, 3 + cap_h))
+            # Three merlons poking up above the silver cap.
             merlon_w = 6
             for i in range(3):
                 mx = 2 + i * (size - 4 - merlon_w) // 2
-                pygame.draw.rect(surf, stone, pygame.Rect(mx, 0, merlon_w, 4))
-                pygame.draw.line(surf, hi, (mx, 0), (mx + merlon_w - 1, 0))
+                pygame.draw.rect(surf, (*stone, 255), pygame.Rect(mx, 0, merlon_w, 4))
+                pygame.draw.line(surf, (*silver, 255), (mx, 0), (mx + merlon_w - 1, 0))
             # Decorative arrow-slit shadow under the cap.
             slit_x = size // 2 + (1 if variant % 2 else -1)
-            pygame.draw.line(surf, lo, (slit_x, 14), (slit_x, 22), 2)
+            pygame.draw.line(surf, (*lo, 255), (slit_x, 16), (slit_x, 24), 2)
             self._cache[key] = surf
         return self._cache[key]
 
@@ -739,6 +824,57 @@ class SpriteFactory:
             pygame.draw.circle(surf, _GOLD, (mid, mid), 6, 1)
             pygame.draw.line(surf, _GOLD, (mid - 3, mid), (mid + 3, mid))
             pygame.draw.line(surf, _GOLD, (mid, mid - 3), (mid, mid + 3))
+            self._cache[key] = surf
+        return self._cache[key]
+
+    def build_carpet_rug(self, kind: str) -> pygame.Surface:
+        """A multi-tile woven crimson rug: continuous border, gold fringes and medallion.
+
+        ``kind`` selects the footprint: ``carpet_rug_2x2`` (64x64),
+        ``carpet_runner_h`` (64x32) or ``carpet_runner_v`` (32x64). Deterministic.
+        """
+        sizes = {
+            "carpet_rug_2x2": (64, 64),
+            "carpet_runner_h": (64, 32),
+            "carpet_runner_v": (32, 64),
+        }
+        w, h = sizes.get(kind, (64, 64))
+        key = (f"carpet_rug_{kind}", 1)
+        if key not in self._cache:
+            field = (122, 26, 38)
+            shade = (72, 14, 24)
+            highlight = (156, 44, 58)
+            surf = pygame.Surface((w, h), flags=pygame.SRCALPHA)
+            surf.fill((*field, 255))
+            # Woven weft lines.
+            for yy in range(0, h, 4):
+                pygame.draw.line(surf, shade, (0, yy), (w - 1, yy))
+            # Continuous double border.
+            pygame.draw.rect(surf, shade, pygame.Rect(0, 0, w, h), 3)
+            pygame.draw.rect(surf, _GOLD, pygame.Rect(0, 0, w, h), 1)
+            pygame.draw.rect(surf, _GOLD, pygame.Rect(3, 3, w - 6, h - 6), 1)
+            # Gold end-fringes perpendicular to the long axis.
+            if w >= h:
+                for yy in range(4, h - 4, 3):
+                    pygame.draw.line(surf, _GOLD, (1, yy), (3, yy))
+                    pygame.draw.line(surf, _GOLD, (w - 4, yy), (w - 2, yy))
+            if h >= w:
+                for xx in range(4, w - 4, 3):
+                    pygame.draw.line(surf, _GOLD, (xx, 1), (xx, 3))
+                    pygame.draw.line(surf, _GOLD, (xx, h - 4), (xx, h - 2))
+            # Central woven medallion.
+            mx, my = w // 2, h // 2
+            r = max(4, min(w, h) // 4)
+            pygame.draw.circle(surf, shade, (mx, my), r)
+            pygame.draw.circle(surf, _GOLD, (mx, my), r, 1)
+            pygame.draw.circle(surf, highlight, (mx, my), max(1, r // 2))
+            pygame.draw.line(surf, _GOLD, (mx - r + 2, my), (mx + r - 2, my))
+            pygame.draw.line(surf, _GOLD, (mx, my - r + 2), (mx, my + r - 2))
+            # Corner diamonds.
+            for cx_, cy_ in ((6, 6), (w - 7, 6), (6, h - 7), (w - 7, h - 7)):
+                pygame.draw.polygon(
+                    surf, _GOLD, [(cx_, cy_ - 2), (cx_ + 2, cy_), (cx_, cy_ + 2), (cx_ - 2, cy_)]
+                )
             self._cache[key] = surf
         return self._cache[key]
 
@@ -774,6 +910,24 @@ class SpriteFactory:
                 v = (v * 1103515245 + 12345) & 0x7FFFFFFF
                 sy = 3 + v % (size - 6)
                 surf.set_at((sx, sy), speck)
+            self._cache[key] = surf
+        return self._cache[key]
+
+    def build_wall_shadow_strip(
+        self, width: int, height: int = 4
+    ) -> pygame.Surface:
+        """A SRCALPHA drop-shadow fading from the wall side (top) to the floor."""
+        width = max(1, int(width))
+        height = max(1, int(height))
+        key = (f"wall_shadow_{width}x{height}", 1)
+        if key not in self._cache:
+            surf = pygame.Surface((width, height), flags=pygame.SRCALPHA)
+            surf.fill((0, 0, 0, 0))
+            for y in range(height):
+                alpha = int(110 * (1.0 - y / float(height)))
+                if alpha <= 0:
+                    continue
+                pygame.draw.line(surf, (0, 0, 0, alpha), (0, y), (width - 1, y))
             self._cache[key] = surf
         return self._cache[key]
 
@@ -822,28 +976,47 @@ class SpriteFactory:
         pygame.draw.circle(surf, (255, 248, 220), (fx, height - 2), 1)
         return surf
 
+    def build_sconce_flame(self, frame: int = 0) -> pygame.Surface:
+        """A compact 10x14 iron-sconce flame with three flicker frames."""
+        idx = frame % 3
+        key = (f"sconce_flame_{idx}", 1)
+        if key not in self._cache:
+            w, h = 10, 14
+            surf = pygame.Surface((w, h), flags=pygame.SRCALPHA)
+            cx = w // 2
+            sway = (0, 1, -1)[idx]
+            outer = [(cx - 3, h - 1), (cx - 4, h // 2), (cx + sway, 0),
+                     (cx + 4, h // 2), (cx + 3, h - 1)]
+            pygame.draw.polygon(surf, (230, 110, 30), outer)
+            inner = [(cx - 1, h - 2), (cx - 2, h // 2), (cx + sway, h // 3),
+                     (cx + 2, h // 2), (cx + 1, h - 2)]
+            pygame.draw.polygon(surf, (250, 210, 90), inner)
+            pygame.draw.circle(surf, (255, 248, 220), (cx, h - 3), 1)
+            self._cache[key] = surf
+        return self._cache[key]
+
     def build_sconce(self, frame: int = 0) -> pygame.Surface:
-        """A wall-mounted iron sconce with a 3-frame flickering flame."""
+        """A compact iron wall bracket topped with the 10x14 sconce flame."""
         key = (f"sconce_{frame % 3}", 1)
         if key not in self._cache:
-            w, h = 16, 26
+            w, h = 12, 18
             surf = pygame.Surface((w, h), flags=pygame.SRCALPHA)
             iron = (48, 46, 54)
             iron_hi = (92, 92, 104)
             # Back plate against the wall.
-            pygame.draw.rect(surf, iron, pygame.Rect(6, 10, 4, 12))
-            pygame.draw.line(surf, iron_hi, (7, 11), (7, 21))
+            pygame.draw.rect(surf, iron, pygame.Rect(5, 3, 3, 9))
+            pygame.draw.line(surf, iron_hi, (6, 4), (6, 11))
             # Arm and cup.
-            pygame.draw.line(surf, iron, (8, 18), (8, 22), 2)
-            pygame.draw.rect(surf, iron, pygame.Rect(5, 19, 7, 3))
-            pygame.draw.line(surf, iron_hi, (5, 19), (11, 19))
-            flame = self._flame(frame, 12, 5)
-            surf.blit(flame, flame.get_rect(midbottom=(8, 21)))
+            pygame.draw.line(surf, iron, (6, 11), (6, 14), 2)
+            pygame.draw.rect(surf, iron, pygame.Rect(3, 12, 7, 3))
+            pygame.draw.line(surf, iron_hi, (3, 12), (9, 12))
+            flame = self.build_sconce_flame(frame)
+            surf.blit(flame, flame.get_rect(midbottom=(6, 14)))
             self._cache[key] = surf
         return self._cache[key]
 
     def build_brazier(self, frame: int = 0) -> pygame.Surface:
-        """An iron fire-bowl on a tripod with a 3-frame flame."""
+        """An iron fire-bowl on a tripod with grounded feet and a 3-frame flame."""
         key = (f"brazier_{frame % 3}", 1)
         if key not in self._cache:
             w, h = 22, 30
@@ -851,18 +1024,21 @@ class SpriteFactory:
             iron = (46, 44, 52)
             iron_hi = (96, 96, 108)
             ember = (232, 96, 32)
-            # Tripod legs.
-            pygame.draw.line(surf, iron, (11, 20), (4, 29), 2)
-            pygame.draw.line(surf, iron, (11, 20), (18, 29), 2)
-            pygame.draw.line(surf, iron, (11, 20), (11, 29), 2)
+            # Tripod legs splaying to broad grounded feet on the bottom rows.
+            pygame.draw.line(surf, iron, (11, 19), (3, h - 2), 3)
+            pygame.draw.line(surf, iron, (11, 19), (19, h - 2), 3)
+            pygame.draw.line(surf, iron, (11, 19), (11, h - 2), 3)
+            pygame.draw.rect(surf, iron, pygame.Rect(1, h - 3, 5, 3))
+            pygame.draw.rect(surf, iron, pygame.Rect(w - 6, h - 3, 5, 3))
+            pygame.draw.rect(surf, iron, pygame.Rect(9, h - 3, 4, 3))
             # Bowl.
             pygame.draw.polygon(
-                surf, iron, [(3, 16), (19, 16), (16, 23), (6, 23)]
+                surf, iron, [(3, 14), (19, 14), (16, 22), (6, 22)]
             )
-            pygame.draw.line(surf, iron_hi, (3, 16), (19, 16))
-            pygame.draw.line(surf, ember, (6, 18), (16, 18), 2)
+            pygame.draw.line(surf, iron_hi, (3, 14), (19, 14))
+            pygame.draw.line(surf, ember, (6, 16), (16, 16), 2)
             flame = self._flame(frame, 14, 6)
-            surf.blit(flame, flame.get_rect(midbottom=(11, 18)))
+            surf.blit(flame, flame.get_rect(midbottom=(11, 16)))
             self._cache[key] = surf
         return self._cache[key]
 
@@ -979,6 +1155,175 @@ class SpriteFactory:
             self._cache[key] = surf
         return self._cache[key]
 
+    def build_shield(self, kind: str = "crimson") -> pygame.Surface:
+        """A heater shield with a gold rim and a heraldic field."""
+        key = (f"shield_{kind}", 1)
+        if key not in self._cache:
+            w, h = 16, 20
+            surf = pygame.Surface((w, h), flags=pygame.SRCALPHA)
+            field, shade = _HERALDIC_COLORS.get(kind, _HERALDIC_COLORS["crimson"])
+            body = [(2, 1), (w - 3, 1), (w - 3, 10), (w // 2, h - 2), (2, 10)]
+            pygame.draw.polygon(surf, _GOLD, body)
+            inner = [(4, 3), (w - 5, 3), (w - 5, 10), (w // 2, h - 4), (4, 10)]
+            pygame.draw.polygon(surf, field, inner)
+            pygame.draw.line(surf, shade, (4, 4), (4, 10))
+            pygame.draw.line(surf, shade, (w - 5, 4), (w - 5, 10))
+            cx = w // 2
+            pygame.draw.line(surf, _GOLD, (cx, 4), (cx, h - 5), 2)
+            pygame.draw.line(surf, _GOLD, (5, 8), (w - 6, 8), 2)
+            self._cache[key] = surf
+        return self._cache[key]
+
+    def build_crest(self, kind: str = "gold") -> pygame.Surface:
+        """A heraldic crest medallion on a short wall plaque."""
+        key = (f"crest_{kind}", 1)
+        if key not in self._cache:
+            w, h = 16, 18
+            surf = pygame.Surface((w, h), flags=pygame.SRCALPHA)
+            field, shade = _HERALDIC_COLORS.get(kind, _HERALDIC_COLORS["gold"])
+            pygame.draw.rect(surf, (40, 44, 54), pygame.Rect(1, 1, w - 2, h - 2))
+            pygame.draw.rect(surf, _GOLD, pygame.Rect(1, 1, w - 2, h - 2), 1)
+            cx, cy = w // 2, h // 2
+            pygame.draw.polygon(surf, field, [(cx, 4), (w - 4, cy), (cx, h - 4), (4, cy)])
+            pygame.draw.polygon(surf, shade, [(cx, 6), (w - 6, cy), (cx, h - 6), (6, cy)], 1)
+            pygame.draw.circle(surf, _GOLD, (cx, cy), 2)
+            self._cache[key] = surf
+        return self._cache[key]
+
+    def build_crossed_weapons(self) -> pygame.Surface:
+        """Two crossed swords mounted on the wall."""
+        key = ("crossed_weapons", 1)
+        if key not in self._cache:
+            w, h = 22, 20
+            surf = pygame.Surface((w, h), flags=pygame.SRCALPHA)
+            steel = (196, 202, 214)
+            steel_lo = (118, 126, 142)
+            hilt = (140, 96, 48)
+            for flip in (False, True):
+                x0, y0 = (2, 2) if not flip else (w - 3, 2)
+                x1, y1 = (w - 3, h - 3) if not flip else (2, h - 3)
+                pygame.draw.line(surf, steel, (x0, y0), (x1, y1), 2)
+                pygame.draw.line(surf, steel_lo, (x0, y0 + 1), (x1, y1 + 1), 1)
+                pygame.draw.line(surf, hilt, (x0, y0), (x0 + (3 if not flip else -3), y0 + 3), 3)
+            pygame.draw.circle(surf, _GOLD, (w // 2, h // 2), 2)
+            self._cache[key] = surf
+        return self._cache[key]
+
+    def build_window(self, kind: str = "glass", frame: int = 0) -> pygame.Surface:
+        """An arched wall window: stained glass glow or a narrow arrow slit."""
+        idx = frame % 4
+        key = (f"window_{kind}_{idx}", 1)
+        if key not in self._cache:
+            w, h = 16, 22
+            surf = pygame.Surface((w, h), flags=pygame.SRCALPHA)
+            stone = (150, 158, 176)
+            stone_lo = (74, 80, 96)
+            pygame.draw.rect(surf, stone_lo, pygame.Rect(1, 3, w - 2, h - 4))
+            pygame.draw.rect(surf, stone, pygame.Rect(1, 3, w - 2, h - 4), 1)
+            if kind == "slit":
+                pygame.draw.rect(surf, (20, 22, 30), pygame.Rect(w // 2 - 1, 5, 2, h - 8))
+                pygame.draw.line(surf, (240, 200, 90), (w // 2, 6), (w // 2, h - 5))
+            else:
+                glass_colors = (
+                    (72, 224, 248),
+                    (96, 232, 120),
+                    (248, 216, 64),
+                    (232, 96, 232),
+                )
+                glass = glass_colors[idx]
+                pygame.draw.ellipse(surf, glass, pygame.Rect(3, 4, w - 6, h - 8))
+                pygame.draw.ellipse(surf, stone_lo, pygame.Rect(3, 4, w - 6, h - 8), 1)
+                pygame.draw.line(surf, stone_lo, (w // 2, 5), (w // 2, h - 5), 1)
+                pygame.draw.line(surf, stone_lo, (4, h // 2), (w - 5, h // 2), 1)
+            self._cache[key] = surf
+        return self._cache[key]
+
+    def build_cauldron(self, frame: int = 0) -> pygame.Surface:
+        """An iron cauldron with a bubbling alchemical brew."""
+        idx = frame % 4
+        key = (f"cauldron_{idx}", 1)
+        if key not in self._cache:
+            w, h = 22, 22
+            surf = pygame.Surface((w, h), flags=pygame.SRCALPHA)
+            iron = (46, 44, 52)
+            iron_hi = (96, 96, 108)
+            brew = (72, 200, 96)
+            pygame.draw.polygon(surf, iron, [(3, 8), (w - 3, 8), (w - 6, h - 2), (6, h - 2)])
+            pygame.draw.line(surf, iron_hi, (3, 8), (w - 3, 8))
+            pygame.draw.ellipse(surf, (48, 52, 40), pygame.Rect(3, 5, w - 6, 8))
+            pygame.draw.ellipse(surf, brew, pygame.Rect(4, 6, w - 8, 6))
+            for i in range(3):
+                bx = 6 + ((i * 5 + idx * 3) % (w - 12))
+                by = 8 - ((idx + i) % 3)
+                pygame.draw.circle(surf, (144, 248, 160), (bx, max(3, by)), 1)
+            pygame.draw.line(surf, iron, (6, h - 2), (4, h - 1), 2)
+            pygame.draw.line(surf, iron, (w - 7, h - 2), (w - 5, h - 1), 2)
+            self._cache[key] = surf
+        return self._cache[key]
+
+    def build_weapon_rack(self) -> pygame.Surface:
+        """A wooden rack holding spears and axes."""
+        key = ("weapon_rack", 1)
+        if key not in self._cache:
+            w, h = 22, 22
+            surf = pygame.Surface((w, h), flags=pygame.SRCALPHA)
+            wood = (104, 68, 40)
+            wood_hi = (144, 100, 58)
+            steel = (196, 202, 214)
+            pygame.draw.rect(surf, wood, pygame.Rect(2, 2, w - 4, 3))
+            pygame.draw.rect(surf, wood, pygame.Rect(2, h - 6, w - 4, 3))
+            pygame.draw.line(surf, wood_hi, (2, 2), (w - 3, 2))
+            for sx, weapon in ((5, "spear"), (11, "axe"), (16, "spear")):
+                pygame.draw.line(surf, wood, (sx, 3), (sx, h - 5), 2)
+                if weapon == "spear":
+                    pygame.draw.polygon(
+                        surf, steel, [(sx, 0), (sx - 2, 4), (sx + 2, 4)]
+                    )
+                else:
+                    pygame.draw.polygon(
+                        surf, steel, [(sx - 3, 4), (sx + 3, 4), (sx + 2, 8), (sx - 2, 8)]
+                    )
+            self._cache[key] = surf
+        return self._cache[key]
+
+    def build_chest(self) -> pygame.Surface:
+        """An iron-banded wooden chest with a lock plate."""
+        key = ("chest", 1)
+        if key not in self._cache:
+            w, h = 20, 16
+            surf = pygame.Surface((w, h), flags=pygame.SRCALPHA)
+            wood = (110, 72, 42)
+            wood_hi = (150, 104, 62)
+            iron = (70, 72, 84)
+            pygame.draw.rect(surf, wood, pygame.Rect(1, 4, w - 2, h - 5))
+            pygame.draw.ellipse(surf, wood_hi, pygame.Rect(1, 1, w - 2, 8))
+            pygame.draw.line(surf, wood_hi, (2, 9), (w - 3, 9), 1)
+            for bx in (4, w - 6):
+                pygame.draw.rect(surf, iron, pygame.Rect(bx, 2, 2, h - 4))
+            pygame.draw.rect(surf, iron, pygame.Rect(1, 8, w - 2, 2))
+            pygame.draw.rect(surf, _GOLD, pygame.Rect(w // 2 - 2, 9, 4, 4))
+            self._cache[key] = surf
+        return self._cache[key]
+
+    def build_gargoyle(self) -> pygame.Surface:
+        """A crouching stone gargoyle with folded wings and ember eyes."""
+        key = ("gargoyle", 1)
+        if key not in self._cache:
+            w, h = 20, 22
+            surf = pygame.Surface((w, h), flags=pygame.SRCALPHA)
+            stone = (120, 124, 132)
+            stone_hi = (168, 172, 182)
+            stone_lo = (74, 78, 88)
+            pygame.draw.rect(surf, stone_lo, pygame.Rect(2, h - 4, w - 4, 3))
+            pygame.draw.ellipse(surf, stone, pygame.Rect(5, 4, w - 10, h - 8))
+            pygame.draw.polygon(surf, stone_lo, [(5, 9), (0, 2), (7, 12)])
+            pygame.draw.polygon(surf, stone_lo, [(w - 6, 9), (w - 1, 2), (w - 8, 12)])
+            pygame.draw.ellipse(surf, stone_hi, pygame.Rect(7, 2, w - 14, 8))
+            pygame.draw.circle(surf, (236, 84, 48), (8, 6), 1)
+            pygame.draw.circle(surf, (236, 84, 48), (w - 9, 6), 1)
+            self._cache[key] = surf
+        return self._cache[key]
+
     def build_torch_flame(self, frame: int) -> pygame.Surface:
         """An animated torch flame (with a soft baked glow) for flicker frame ``frame``."""
         idx = frame % 3
@@ -1011,6 +1356,282 @@ class SpriteFactory:
             ]
             pygame.draw.polygon(surf, (250, 210, 90), inner)
             pygame.draw.circle(surf, (255, 248, 210), (cx, base_y - 4), 2)
+            self._cache[key] = surf
+        return self._cache[key]
+
+    def build_ritual_frame(self, w: int, h: int) -> pygame.Surface:
+        """A beveled slate-and-gold ritual panel with corner runes."""
+        w = max(16, int(w))
+        h = max(16, int(h))
+        key = (f"ritual_frame_{w}x{h}", 1)
+        if key not in self._cache:
+            surf = pygame.Surface((w, h), flags=pygame.SRCALPHA)
+            surf.fill((0, 0, 0, 0))
+            pygame.draw.rect(surf, (16, 18, 28, 236), pygame.Rect(0, 0, w, h), border_radius=10)
+            # Outer stone bevel.
+            pygame.draw.rect(surf, (64, 74, 92, 255), pygame.Rect(0, 0, w, h), 8, border_radius=10)
+            pygame.draw.rect(surf, (150, 160, 182, 255), pygame.Rect(0, 0, w, h), 2, border_radius=10)
+            # Gold trim bands.
+            pygame.draw.rect(surf, (*_GOLD, 255), pygame.Rect(8, 8, w - 16, h - 16), 2, border_radius=8)
+            pygame.draw.rect(surf, (90, 70, 30, 255), pygame.Rect(11, 11, w - 22, h - 22), 1, border_radius=6)
+            # Inner dark recess.
+            pygame.draw.rect(surf, (12, 14, 22, 210), pygame.Rect(12, 12, w - 24, h - 24), border_radius=6)
+            # Corner rune sigils.
+            for cx_, cy_ in ((16, 16), (w - 17, 16), (16, h - 17), (w - 17, h - 17)):
+                pygame.draw.polygon(
+                    surf, (*_GOLD, 255),
+                    [(cx_, cy_ - 5), (cx_ + 5, cy_), (cx_, cy_ + 5), (cx_ - 5, cy_)],
+                )
+                pygame.draw.polygon(
+                    surf, (60, 44, 20, 255),
+                    [(cx_, cy_ - 2), (cx_ + 2, cy_), (cx_, cy_ + 2), (cx_ - 2, cy_)], 1,
+                )
+            self._cache[key] = surf
+        return self._cache[key]
+
+    def build_summoning_circle(self, radius: int, phase: int = 0) -> pygame.Surface:
+        """A glowing arcane summoning circle with rotating runic ticks."""
+        radius = max(8, int(radius))
+        ph = int(phase) % 12
+        key = (f"summon_circle_{radius}_{ph}", 1)
+        if key not in self._cache:
+            size = radius * 2
+            surf = pygame.Surface((size, size), flags=pygame.SRCALPHA)
+            cx = cy = radius
+            for rr, alpha in ((radius, 30), (int(radius * 0.8), 45), (int(radius * 0.55), 55)):
+                pygame.draw.circle(surf, (120, 80, 200, alpha), (cx, cy), rr)
+            pygame.draw.circle(surf, (150, 120, 230, 170), (cx, cy), radius - 2, 2)
+            pygame.draw.circle(surf, (96, 232, 232, 190), (cx, cy), int(radius * 0.72), 2)
+            pygame.draw.circle(surf, (*_GOLD, 200), (cx, cy), int(radius * 0.45), 1)
+            for i in range(12):
+                ang = math.tau * (i / 12.0 + ph / 12.0)
+                x1 = cx + int(math.cos(ang) * (radius - 3))
+                y1 = cy + int(math.sin(ang) * (radius - 3))
+                x2 = cx + int(math.cos(ang) * (radius - 8))
+                y2 = cy + int(math.sin(ang) * (radius - 8))
+                pygame.draw.line(surf, (248, 216, 64, 220), (x1, y1), (x2, y2), 2)
+            # Inner hexagram.
+            for offset in (0.0, math.pi / 3.0):
+                pts = [
+                    (
+                        cx + int(math.cos(offset + i * math.tau / 3.0) * int(radius * 0.5)),
+                        cy + int(math.sin(offset + i * math.tau / 3.0) * int(radius * 0.5)),
+                    )
+                    for i in range(3)
+                ]
+                pygame.draw.polygon(surf, (180, 150, 240, 150), pts, 1)
+            self._cache[key] = surf
+        return self._cache[key]
+
+    def build_chamber_backdrop(self, w: int = 640, h: int = 360) -> pygame.Surface:
+        """An opaque stone hall that fully covers the 640x360 logical screen."""
+        w = max(64, int(w))
+        h = max(64, int(h))
+        key = (f"chamber_backdrop_{w}x{h}", 1)
+        if key not in self._cache:
+            surf = pygame.Surface((w, h), flags=pygame.SRCALPHA)
+            surf.fill((16, 18, 26, 255))
+            floor_y = int(h * 0.62)
+            # Back wall brick courses.
+            brick_h = 18
+            row = 0
+            y = 0
+            while y < floor_y:
+                offset = 0 if row % 2 == 0 else 24
+                shade = 34 + (row % 3) * 4
+                for x in range(-48 + offset, w + 48, 48):
+                    rect = pygame.Rect(x + 1, y + 1, 46, brick_h - 2)
+                    if rect.right > 0 and rect.left < w:
+                        pygame.draw.rect(surf, (shade, shade + 2, shade + 8, 255), rect)
+                pygame.draw.line(surf, (10, 12, 18, 255), (0, y), (w, y), 1)
+                y += brick_h
+                row += 1
+            # Side pillars.
+            for px in (0, w - 44):
+                pygame.draw.rect(surf, (24, 26, 34, 255), pygame.Rect(px, 0, 44, floor_y))
+                pygame.draw.rect(
+                    surf, (52, 54, 64, 255), pygame.Rect(px + 6, 0, 32, floor_y), 2
+                )
+                for cy in range(40, floor_y - 20, 64):
+                    pygame.draw.rect(
+                        surf, (40, 42, 52, 255), pygame.Rect(px + 10, cy, 24, 36), 1
+                    )
+            # Arched recesses between pillars.
+            for ax in (150, 320, 490):
+                arch = pygame.Rect(ax - 46, 60, 92, 110)
+                pygame.draw.rect(surf, (10, 12, 18, 255), arch, border_radius=40)
+                pygame.draw.rect(
+                    surf, (46, 48, 58, 255), arch, 3, border_radius=40
+                )
+            # Brazier niches.
+            for bx in (96, 224, 416, 544):
+                pygame.draw.rect(
+                    surf, (8, 10, 16, 255), pygame.Rect(bx - 12, floor_y - 26, 24, 22)
+                )
+            # Floor flagstones.
+            pygame.draw.rect(surf, (22, 24, 32, 255), pygame.Rect(0, floor_y, w, h - floor_y))
+            for fy in range(floor_y, h, 26):
+                pygame.draw.line(surf, (12, 14, 20, 255), (0, fy), (w, fy), 1)
+                shift = 0 if ((fy - floor_y) // 26) % 2 == 0 else 26
+                for fx in range(shift, w, 52):
+                    pygame.draw.line(surf, (12, 14, 20, 255), (fx, fy), (fx, fy + 26), 1)
+            self._cache[key] = surf
+        return self._cache[key]
+
+    def build_pentagram_floor(self, radius: int, phase: int = 0) -> pygame.Surface:
+        """A rotating runic pentagram floor decal with gold/cyan double ring."""
+        radius = max(12, int(radius))
+        ph = int(phase) % 12
+        key = (f"pentagram_floor_{radius}_{ph}", 1)
+        if key not in self._cache:
+            size = radius * 2
+            surf = pygame.Surface((size, size), flags=pygame.SRCALPHA)
+            cx = cy = radius
+            pygame.draw.circle(surf, (90, 60, 160, 40), (cx, cy), radius)
+            pygame.draw.circle(surf, (*_GOLD, 210), (cx, cy), radius - 2, 2)
+            pygame.draw.circle(surf, (96, 232, 232, 200), (cx, cy), radius - 10, 2)
+            # Rotating outer runic ticks.
+            for i in range(16):
+                ang = math.tau * (i / 16.0 + ph / 48.0)
+                x1 = cx + int(math.cos(ang) * (radius - 4))
+                y1 = cy + int(math.sin(ang) * (radius - 4))
+                x2 = cx + int(math.cos(ang) * (radius - 12))
+                y2 = cy + int(math.sin(ang) * (radius - 12))
+                pygame.draw.line(surf, (*_GOLD, 200), (x1, y1), (x2, y2), 2)
+            # Pentagram star.
+            pts = []
+            for k in range(5):
+                ang = -math.pi / 2.0 + math.tau * (k * 2 % 5) / 5.0 + ph * 0.01
+                pts.append(
+                    (cx + int(math.cos(ang) * (radius - 18)),
+                     cy + int(math.sin(ang) * (radius - 18)))
+                )
+            pygame.draw.polygon(surf, (180, 150, 240, 150), pts, 2)
+            self._cache[key] = surf
+        return self._cache[key]
+
+    def build_plinth(self, w: int = 120, h: int = 22) -> pygame.Surface:
+        """A beveled stone plinth with a lighter lit top surface."""
+        w = max(24, int(w))
+        h = max(8, int(h))
+        key = (f"plinth_{w}x{h}", 1)
+        if key not in self._cache:
+            surf = pygame.Surface((w, h), flags=pygame.SRCALPHA)
+            pygame.draw.rect(surf, (30, 32, 42, 255), pygame.Rect(0, 0, w, h), border_radius=3)
+            pygame.draw.polygon(
+                surf,
+                (58, 60, 72, 255),
+                [(2, 2), (w - 2, 2), (w - 8, max(3, h // 2)), (8, max(3, h // 2))],
+            )
+            pygame.draw.line(surf, (104, 108, 124, 255), (2, 2), (w - 2, 2), 2)
+            pygame.draw.rect(surf, (16, 18, 24, 255), pygame.Rect(0, 0, w, h), 2, border_radius=3)
+            self._cache[key] = surf
+        return self._cache[key]
+
+    def build_runestone(
+        self,
+        ch: str,
+        locked: bool,
+        selected: bool,
+        cursor: bool,
+        frame: int = 0,
+    ) -> pygame.Surface:
+        """A 36x42 slate rune tile: gold aura when locked, glows when focused."""
+        idx = frame % 4
+        key = (
+            f"runestone_{ch}_{int(locked)}_{int(selected)}_{int(cursor)}_{idx}",
+            1,
+        )
+        if key not in self._cache:
+            w, h = 36, 42
+            surf = pygame.Surface((w, h), flags=pygame.SRCALPHA)
+            base = (52, 44, 22) if locked else (28, 32, 44)
+            pygame.draw.rect(surf, (*base, 255), pygame.Rect(0, 0, w, h), border_radius=7)
+            pygame.draw.rect(surf, (58, 64, 80, 255), pygame.Rect(0, 0, w, h), 2, border_radius=7)
+            pygame.draw.rect(surf, (18, 22, 32, 255), pygame.Rect(4, 4, w - 8, h - 8), border_radius=5)
+            if locked:
+                pygame.draw.rect(surf, (248, 216, 64, 60), pygame.Rect(2, 2, w - 4, h - 4), border_radius=7)
+                pygame.draw.rect(
+                    surf, (248, 216, 64, 200), pygame.Rect(0, 0, w, h), 1 + idx % 2, border_radius=7
+                )
+            if cursor:
+                pygame.draw.rect(surf, (72, 232, 232, 220), pygame.Rect(0, 0, w, h), 2, border_radius=7)
+            if selected:
+                pygame.draw.rect(surf, (248, 120, 160, 230), pygame.Rect(2, 2, w - 4, h - 4), 2, border_radius=6)
+            mx, my = w // 2, h // 2
+            plate = [(mx, my - 11), (mx + 10, my), (mx, my + 11), (mx - 10, my)]
+            pygame.draw.polygon(surf, (30, 34, 48, 255), plate)
+            rune_col = (
+                (248, 216, 64)
+                if locked
+                else ((232, 236, 248) if (selected or cursor) else (176, 184, 204))
+            )
+            pygame.draw.polygon(surf, (*rune_col, 220), plate, 1)
+            if not pygame.font.get_init():
+                pygame.font.init()
+            font = pygame.font.SysFont("monospace", 18, bold=True)
+            glyph = font.render(ch, True, rune_col)
+            surf.blit(glyph, glyph.get_rect(center=(mx, my)))
+            self._cache[key] = surf
+        return self._cache[key]
+
+    def build_ritual_beam(
+        self, progress: float, time_ratio: float, frame: int = 0
+    ) -> pygame.Surface:
+        """A horizontal arcane beam; colour/intensity shift with progress and time."""
+        progress = max(0.0, min(1.0, float(progress)))
+        time_ratio = max(0.0, min(1.0, float(time_ratio)))
+        qp = round(progress * 16)
+        qt = round(time_ratio * 8)
+        idx = frame % 4
+        key = (f"ritual_beam_{qp}_{qt}_{idx}", 1)
+        if key not in self._cache:
+            w, h = 150, 40
+            surf = pygame.Surface((w, h), flags=pygame.SRCALPHA)
+            cy = h // 2
+            base = (96 + int(152 * progress), 232 - int(16 * progress), 232 - int(168 * progress))
+            if time_ratio < 0.3:
+                base = (232, 64, 80)
+            intensity = 100 + int(140 * progress)
+            for i in range(3):
+                y = cy + (i - 1) * 7 + int(math.sin(idx * 1.3 + i) * 2)
+                alpha = max(40, intensity - i * 30)
+                pygame.draw.line(surf, (*base, alpha), (10, y), (w - 10, y), 2)
+            pygame.draw.line(
+                surf, (255, 255, 255, min(255, intensity + 40)), (14, cy), (w - 14, cy), 1
+            )
+            for i in range(5):
+                sx = 20 + (i * 29 + idx * 11) % (w - 40)
+                sy = cy + ((i * 13 + idx * 7) % (h - 12)) - (h - 12) // 2
+                pygame.draw.circle(surf, (*base, 220), (sx, sy), 1 + i % 2)
+            self._cache[key] = surf
+        return self._cache[key]
+
+    def build_mana_bar(self, ratio: float, phase: int = 0) -> pygame.Surface:
+        """A 320x16 mana bar that pulses crimson when the ritual time runs low."""
+        ratio = max(0.0, min(1.0, float(ratio)))
+        q = round(ratio * 40)
+        ph = int(phase) % 8
+        key = (f"mana_bar_{q}_{ph}", 1)
+        if key not in self._cache:
+            w, h = 320, 16
+            surf = pygame.Surface((w, h), flags=pygame.SRCALPHA)
+            pygame.draw.rect(surf, (30, 26, 38, 255), pygame.Rect(0, 0, w, h), border_radius=5)
+            fill = int((w - 4) * ratio)
+            if fill > 0:
+                if ratio < 0.3:
+                    pulse = 10 + (ph % 4) * 10
+                    color = tuple(min(255, c + pulse) for c in (232, 48, 64))
+                else:
+                    color = (248, 216, 64)
+                pygame.draw.rect(
+                    surf, (*color, 255), pygame.Rect(2, 2, fill, h - 4), border_radius=3
+                )
+                pygame.draw.line(surf, (255, 255, 255, 140), (3, 3), (2 + fill, 3))
+            pygame.draw.rect(surf, (210, 214, 228, 255), pygame.Rect(0, 0, w, h), 1, border_radius=5)
+            for seg in range(1, 10):
+                sx = seg * (w // 10)
+                pygame.draw.line(surf, (12, 14, 20, 200), (sx, 2), (sx, h - 3), 1)
             self._cache[key] = surf
         return self._cache[key]
 

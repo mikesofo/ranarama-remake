@@ -1,12 +1,19 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from src.core.data_loader import load_levels
 from src.core.dungeon_gen import generate_dungeon_level
 from src.core.energy_system import EnergyLoadoutState
-from src.core.save_system import load_game_from_file, save_game_to_file
+from src.core.save_system import (
+    load_game_from_file,
+    restore_run_state,
+    save_game_to_file,
+    serialize_run_state,
+)
 from src.systems.combat_sim import PlayerSimState
+from src.systems.ritual_combat import RITUAL_MODE_EASY, RITUAL_MODE_NORMAL
 
 
 def test_save_and_load_round_trip(tmp_path: Path, spells_db: dict) -> None:
@@ -44,10 +51,11 @@ def test_save_and_load_round_trip(tmp_path: Path, spells_db: dict) -> None:
     save_path = tmp_path / "slot1.json"
     save_game_to_file(save_path, seed, 0, levels, player, loadout)
 
-    r_seed, r_lvl_idx, r_levels, r_player, r_loadout = load_game_from_file(
+    r_seed, r_lvl_idx, r_levels, r_player, r_loadout, r_mode = load_game_from_file(
         save_path, spells_db, level_configs
     )
 
+    assert r_mode == RITUAL_MODE_NORMAL
     assert r_seed == seed
     assert r_lvl_idx == 0
     assert r_player.room_coord == warlock_room.coord
@@ -59,3 +67,53 @@ def test_save_and_load_round_trip(tmp_path: Path, spells_db: dict) -> None:
     assert r_loadout.equipped["offensive"] == "off_4_fireball"
     assert r_loadout.current_energy == loadout.current_energy
     assert r_levels[0].rooms[warlock_room.coord].warlock.defeated is True  # type: ignore[union-attr]
+
+
+def test_save_round_trips_ritual_mode(tmp_path: Path, spells_db: dict) -> None:
+    level_configs = load_levels()
+    levels = {
+        cfg["level_index"]: generate_dungeon_level(
+            level_index=cfg["level_index"],
+            master_seed=7,
+            grid_w=cfg["grid_w"],
+            grid_h=cfg["grid_h"],
+        )
+        for cfg in level_configs
+    }
+    loadout = EnergyLoadoutState(spells_db=spells_db)
+    player = PlayerSimState(room_coord=(0, 0), x=100.0, y=100.0)
+
+    save_path = tmp_path / "easy.json"
+    save_game_to_file(save_path, 7, 0, levels, player, loadout, RITUAL_MODE_EASY)
+    payload = json.loads(save_path.read_text(encoding="utf-8"))
+    assert payload["schema_version"] == 2
+    assert payload["ritual_mode"] == RITUAL_MODE_EASY
+
+    *_, mode = load_game_from_file(save_path, spells_db, level_configs)
+    assert mode == RITUAL_MODE_EASY
+
+
+def test_restore_missing_or_unknown_ritual_mode_falls_back_to_normal(
+    tmp_path: Path, spells_db: dict
+) -> None:
+    level_configs = load_levels()
+    levels = {
+        cfg["level_index"]: generate_dungeon_level(
+            level_index=cfg["level_index"],
+            master_seed=3,
+            grid_w=cfg["grid_w"],
+            grid_h=cfg["grid_h"],
+        )
+        for cfg in level_configs
+    }
+    loadout = EnergyLoadoutState(spells_db=spells_db)
+    player = PlayerSimState(room_coord=(0, 0), x=10.0, y=10.0)
+    payload = serialize_run_state(3, 0, levels, player, loadout, RITUAL_MODE_EASY)
+
+    del payload["ritual_mode"]
+    *_, mode = restore_run_state(payload, spells_db, level_configs)
+    assert mode == RITUAL_MODE_NORMAL
+
+    payload["ritual_mode"] = "legendary"
+    *_, mode = restore_run_state(payload, spells_db, level_configs)
+    assert mode == RITUAL_MODE_NORMAL

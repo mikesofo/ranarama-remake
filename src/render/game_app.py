@@ -33,7 +33,14 @@ from src.systems.glyph_system import (
     craft_or_equip_spell,
     find_nearby_glyph,
 )
-from src.systems.ritual_combat import RitualSession, scatter_warlock_runes
+from src.systems.ritual_combat import (
+    RITUAL_MODE_EASY,
+    RITUAL_MODE_NORMAL,
+    RitualSession,
+    adjacent_only_for_mode,
+    normalize_ritual_mode,
+    scatter_warlock_runes,
+)
 
 LOGICAL_W = 640
 LOGICAL_H = 360
@@ -58,6 +65,16 @@ class _Particle:
     vy: float
     life: float
     color: tuple[int, int, int]
+
+
+@dataclass(slots=True)
+class _Popup:
+    x: float
+    y: float
+    text: str
+    color: tuple[int, int, int]
+    life: float
+    max_life: float
 
 
 class GameApp:
@@ -94,6 +111,7 @@ class GameApp:
         self.seed_input = str(master_seed)
         self.status_banner = ""
         self.status_timer = 0.0
+        self.ritual_mode: str = RITUAL_MODE_NORMAL
 
         self._init_new_run(master_seed)
         show_title = (not headless) if start_on_title is None else start_on_title
@@ -123,6 +141,11 @@ class GameApp:
         self.travel_sel_idx = 0
         self.fx_rng = random.Random((master_seed * 7919 + 13) & 0x7FFFFFFF)
         self.particles: list[_Particle] = []
+        self.popups: list[_Popup] = []
+        self._minion_hp: dict[int, float] = {}
+        self._gen_hp: dict[int, float] = {}
+        self._minion_hit_until: dict[int, int] = {}
+        self._gen_hit_until: dict[int, int] = {}
         self.muzzle_flash_until = 0
         self.player_moving = False
         self.facing = "S"
@@ -191,6 +214,57 @@ class GameApp:
             p.life -= dt
         self.particles = [p for p in self.particles if p.life > 0.0]
 
+    def _spawn_popup(
+        self,
+        x: float,
+        y: float,
+        text: str,
+        color: tuple[int, int, int] = (248, 216, 64),
+    ) -> None:
+        life = 0.9
+        self.popups.append(_Popup(x=x, y=y, text=text, color=color, life=life, max_life=life))
+        if len(self.popups) > 32:
+            del self.popups[: len(self.popups) - 32]
+
+    def _update_popups(self, dt: float) -> None:
+        for popup in self.popups:
+            popup.y -= 22.0 * dt
+            popup.life -= dt
+        self.popups = [p for p in self.popups if p.life > 0.0]
+
+    def _refresh_hit_flash(self, room) -> None:
+        """Track per-entity HP drops and start a short white hit-flash timer."""
+        now = self.ticks
+        live_minions: dict[int, float] = {}
+        for minion in room.minions:
+            if not minion.alive:
+                continue
+            live_minions[minion.minion_id] = minion.hp
+            prev = self._minion_hp.get(minion.minion_id)
+            if prev is not None and minion.hp < prev - 1e-6:
+                self._minion_hit_until[minion.minion_id] = now + 8
+        self._minion_hp = live_minions
+        self._minion_hit_until = {
+            mid: until
+            for mid, until in self._minion_hit_until.items()
+            if mid in live_minions and until > now
+        }
+
+        live_gens: dict[int, float] = {}
+        for gen in room.generators:
+            if not gen.alive:
+                continue
+            live_gens[gen.gen_id] = gen.hp
+            prev = self._gen_hp.get(gen.gen_id)
+            if prev is not None and gen.hp < prev - 1e-6:
+                self._gen_hit_until[gen.gen_id] = now + 8
+        self._gen_hp = live_gens
+        self._gen_hit_until = {
+            gid: until
+            for gid, until in self._gen_hit_until.items()
+            if gid in live_gens and until > now
+        }
+
     def handle_event(self, event: pygame.event.Event) -> None:
         if event.type == pygame.QUIT:
             self.running = False
@@ -210,6 +284,14 @@ class GameApp:
                 self.seed_input = self.seed_input[:-1]
             elif key == pygame.K_r:
                 self.seed_input = str(random.randint(1000, 999999))
+            elif key == pygame.K_m:
+                new_mode = (
+                    RITUAL_MODE_EASY
+                    if normalize_ritual_mode(self.ritual_mode) == RITUAL_MODE_NORMAL
+                    else RITUAL_MODE_NORMAL
+                )
+                self.ritual_mode = new_mode
+                self.sound.play("glyph_activate")
             elif key == pygame.K_F9 and self.save_path.exists():
                 self._load_saved_run()
             elif event.unicode.isdigit() and len(self.seed_input) < 9:
@@ -247,6 +329,7 @@ class GameApp:
                     self.levels,
                     self.player,
                     self.loadout,
+                    self.ritual_mode,
                 )
                 self.sound.play("rune_pickup")
                 self._set_banner("QUEST SAVED TO GRIMOIRE")
@@ -303,6 +386,7 @@ class GameApp:
                 if res.handled:
                     self.sound.play("glyph_activate")
                     self._spawn_burst(glyph.x, glyph.y, (248, 216, 64), count=14, speed=90.0)
+                    self._spawn_popup(glyph.x, glyph.y - 16.0, "GLYPH", (248, 216, 64))
                     if res.message:
                         self._set_banner(res.message.upper())
                     if res.open_overlay is not None:
@@ -320,6 +404,7 @@ class GameApp:
             self.levels,
             self.player,
             self.loadout,
+            self.ritual_mode,
         ) = load_game_from_file(self.save_path, self.spells_db, self.level_configs)
         self.projectiles.clear()
         self.ritual = None
@@ -331,6 +416,7 @@ class GameApp:
         if self.status_timer > 0.0:
             self.status_timer = max(0.0, self.status_timer - dt)
         self._update_particles(dt)
+        self._update_popups(dt)
 
         if self.mode in ("TITLE", "GAME_OVER", "VICTORY"):
             return
@@ -379,6 +465,8 @@ class GameApp:
         if self.player_moving:
             self.facing = self._facing_name(self.player.facing_x, self.player.facing_y)
 
+        self._refresh_hit_flash(self.current_level.rooms[self.player.room_coord])
+
         if events.fired:
             self.sound.play("shoot_high" if p_tier >= 4 else "shoot_low")
             self.loadout.spend_energy(events.energy_spent)
@@ -397,15 +485,28 @@ class GameApp:
             self.sound.play("crystal_pickup")
             self.loadout.restore_energy(events.energy_gained)
             self._spawn_burst(self.player.x, self.player.y, (72, 232, 232), count=12, speed=80.0)
+            self._spawn_popup(
+                self.player.x, self.player.y - 18.0,
+                f"+{int(events.energy_gained)} ENERGY", (72, 232, 232),
+            )
         if events.runes_collected:
             self.sound.play("rune_pickup")
             self._spawn_burst(self.player.x, self.player.y, (248, 216, 64), count=10, speed=70.0)
+            self._spawn_popup(
+                self.player.x, self.player.y - 18.0,
+                f"+{len(events.runes_collected)} RUNE", (248, 216, 64),
+            )
         if events.minions_killed > 0:
             self.sound.play("hit_enemy")
             for _ in range(events.minions_killed):
                 self.loadout.on_minion_killed()
             for hx, hy in prev_proj or [(self.player.x, self.player.y)]:
                 self._spawn_burst(hx, hy, (255, 96, 96), count=10, speed=110.0, life=0.4)
+            self._spawn_popup(
+                prev_proj[0][0] if prev_proj else self.player.x,
+                (prev_proj[0][1] if prev_proj else self.player.y) - 12.0,
+                f"+{25 * events.minions_killed}", (255, 128, 128),
+            )
         if events.nests_destroyed > 0:
             self.sound.play("explosion")
             for hx, hy in prev_proj or [(self.player.x, self.player.y)]:
@@ -422,7 +523,11 @@ class GameApp:
             return
 
         if events.triggered_warlock is not None:
-            self.ritual = RitualSession.start(events.triggered_warlock, self.rng)
+            self.ritual = RitualSession.start(
+                events.triggered_warlock,
+                self.rng,
+                adjacent_only=adjacent_only_for_mode(self.ritual_mode),
+            )
             self.mode = "RITUAL"
 
     def _resolve_ritual_win(self) -> None:
@@ -456,11 +561,36 @@ class GameApp:
         return pygame.Rect(int(min_x), int(min_y), int(max_x - min_x), int(max_y - min_y))
 
     def _decorated_wall_cells(self, room) -> set[tuple[int, int]]:
+        wall_kinds = {
+            "sconce",
+            "banner",
+            "shield",
+            "crest",
+            "crossed_swords",
+            "window_glass",
+            "window_slit",
+        }
         cells: set[tuple[int, int]] = set()
         for kind, x, y in room.decorations:
-            if kind in ("sconce", "brazier"):
+            if kind in wall_kinds:
                 cells.add((int(x // TILE), int((y - GRID_ORIGIN_Y) // TILE)))
         return cells
+
+    def _wall_shadow_strips(self, room) -> list[pygame.Rect]:
+        """Four-pixel drop-shadow strips under wall cells that have floor below."""
+        strips: list[pygame.Rect] = []
+        for row in range(GRID_H - 1):
+            for col in range(GRID_W):
+                if not self._is_wall_cell(room, col, row):
+                    continue
+                if self._is_wall_cell(room, col, row + 1):
+                    continue
+                sx = int(col * TILE)
+                sy = int(GRID_ORIGIN_Y + (row + 1) * TILE)
+                if sx + int(TILE) > int(PLAYFIELD_W) or sy + 4 > int(PLAYFIELD_H):
+                    continue
+                strips.append(pygame.Rect(sx, sy, int(TILE), 4))
+        return strips
 
     def _torch_positions(self, room) -> list[tuple[float, float, int]]:
         door_cells: set[tuple[int, int]] = set()
@@ -532,11 +662,40 @@ class GameApp:
                 )
                 arc = pygame.Rect(rect.x - 4, rect.y + 4, rect.width + 8, rect.height - 8)
                 pygame.draw.arc(self.screen, stone, arc, -math.pi / 2, math.pi / 2, 3)
-            # Warm threshold glow.
+            # Raised iron portcullis teeth hanging from the lintel.
+            bar = (126, 130, 140)
+            horizontal = rect.width >= rect.height
+            span = rect.width if horizontal else rect.height
+            bars = max(3, span // 10)
+            for i in range(bars):
+                off = int((i + 1) * span / (bars + 1))
+                if horizontal:
+                    bx = rect.x + off
+                    top = rect.y + 2
+                    bottom = rect.y + rect.height // 3 + 5
+                    pygame.draw.line(self.screen, bar, (bx, top), (bx, bottom), 2)
+                    pygame.draw.polygon(
+                        self.screen, bar, [(bx - 2, bottom), (bx + 2, bottom), (bx, bottom + 4)]
+                    )
+                else:
+                    by = rect.y + off
+                    left = rect.x + 2
+                    right = rect.x + rect.width // 3 + 5
+                    pygame.draw.line(self.screen, bar, (left, by), (right, by), 2)
+                    pygame.draw.polygon(
+                        self.screen, bar, [(right, by - 2), (right, by + 2), (right + 4, by)]
+                    )
+            # Strong golden threshold spill across the opening.
             pygame.draw.rect(
                 self.screen,
-                (196, 132, 64),
-                pygame.Rect(rect.x + 3, rect.bottom - 5, rect.width - 6, 3),
+                (232, 176, 80),
+                pygame.Rect(rect.x + 3, rect.bottom - 7, rect.width - 6, 5),
+            )
+            pygame.draw.line(
+                self.screen,
+                (255, 224, 150),
+                (rect.x + 4, rect.bottom - 6),
+                (rect.right - 5, rect.bottom - 6),
             )
         else:
             # Hidden secret door: carved frame with an iron portcullis and teeth.
@@ -589,14 +748,27 @@ class GameApp:
                     tile = self.sprites.build_flagstone_tile(level, variant)
                 self.screen.blit(tile, (px, py))
 
-        # Carpets are floor overlays, drawn above the pavers and below wall masonry.
+        # Drop-shadow strips under horizontal wall edges read as raised masonry.
+        for strip in self._wall_shadow_strips(room):
+            shadow = self.sprites.build_wall_shadow_strip(strip.width, strip.height)
+            self.screen.blit(shadow, (strip.x, strip.y))
+
+        # Multi-tile rugs are floor overlays blitted at their top-left anchor.
+        rug_kinds = {"carpet_rug_2x2", "carpet_runner_h", "carpet_runner_v"}
         for kind, x, y in room.decorations:
-            if not kind.startswith("carpet_"):
+            if kind not in rug_kinds:
                 continue
-            colour = kind.split("_", 1)[1]
-            carpet = self.sprites.build_carpet_tile(colour, (int(x) + int(y)) % 3)
+            rug = self.sprites.build_carpet_rug(kind)
+            self.screen.blit(rug, (int(x), int(y)))
+
+        # Every floor glyph sits on its own deterministic rug.
+        for glyph in room.glyphs:
+            gcol = int(glyph.x // TILE)
+            grow = int((glyph.y - GRID_ORIGIN_Y) // TILE)
+            colour = "crimson" if (gcol + grow) % 2 == 0 else "blue"
+            carpet = self.sprites.build_carpet_tile(colour, (gcol * 3 + grow) % 3)
             half = int(TILE) // 2
-            self.screen.blit(carpet, (int(x) - half, int(y) - half))
+            self.screen.blit(carpet, (int(glyph.x) - half, int(glyph.y) - half))
 
         # Crenellated caps on interior pillar cells (wall islands ringed by floor).
         for row in range(1, GRID_H - 1):
@@ -618,39 +790,105 @@ class GameApp:
             elif direction in room.secret_doors and not revealed:
                 self._draw_door_arch(self._door_rect(direction), False)
 
-        # Decoration props from room.decorations (carpets were drawn above).
+        wall_kinds = {
+            "sconce",
+            "banner",
+            "shield",
+            "crest",
+            "crossed_swords",
+            "window_glass",
+            "window_slit",
+        }
+        floor_kinds = {
+            "brazier",
+            "barrel",
+            "bookshelf",
+            "pedestal",
+            "cauldron",
+            "weapon_rack",
+            "chest",
+            "gargoyle",
+        }
+        heraldry = ("crimson", "blue", "gold", "emerald")
+        fire_positions: list[tuple[int, int]] = []
+
+        # Wall-mounted fixtures (drawn on top of masonry, below floor props).
         for kind, x, y in sorted(room.decorations):
-            if kind.startswith("carpet_"):
+            if kind not in wall_kinds:
                 continue
             ix, iy = int(x), int(y)
-            if kind in ("sconce", "brazier"):
-                phase = (ix + iy) % 3
-                frame = (self.ticks // 5 + phase) % 3
-                radius = 16 if kind == "sconce" else 22
-                halo = self.sprites.build_glow_halo(radius)
-                self.screen.blit(halo, halo.get_rect(center=(ix, iy + 4)))
-                prop = (
-                    self.sprites.build_sconce(frame)
-                    if kind == "sconce"
-                    else self.sprites.build_brazier(frame)
-                )
+            phase = (ix + iy) % 3
+            frame = (self.ticks // 5 + phase) % 3
+            if kind == "sconce":
+                halo = self.sprites.build_glow_halo(10)
+                self.screen.blit(halo, halo.get_rect(center=(ix, iy - 3)))
+                prop = self.sprites.build_sconce(frame)
+                fire_positions.append((ix, iy - 4))
             elif kind == "banner":
-                crests = ("crimson", "emerald", "gold")
-                prop = self.sprites.build_banner(crests[(ix + iy) % 3])
+                prop = self.sprites.build_banner(heraldry[(ix + iy) % 3])
+            elif kind == "shield":
+                prop = self.sprites.build_shield(heraldry[(ix + iy) % 4])
+            elif kind == "crest":
+                prop = self.sprites.build_crest(heraldry[(ix + iy) % 4])
+            elif kind == "crossed_swords":
+                prop = self.sprites.build_crossed_weapons()
+            elif kind == "window_glass":
+                prop = self.sprites.build_window("glass", (self.ticks // 6 + phase) % 4)
+            else:
+                prop = self.sprites.build_window("slit", (self.ticks // 6 + phase) % 4)
+            self.screen.blit(prop, prop.get_rect(center=(ix, iy)))
+
+        # Floor props: bottom-anchored in the cell's lower third with a contact shadow.
+        for kind, x, y in sorted(room.decorations):
+            if kind not in floor_kinds:
+                continue
+            ix, iy = int(x), int(y)
+            phase = (ix + iy) % 3
+            frame = (self.ticks // 5 + phase) % 3
+            if kind == "brazier":
+                prop = self.sprites.build_brazier(frame)
             elif kind == "barrel":
                 prop = self.sprites.build_barrel()
             elif kind == "bookshelf":
                 prop = self.sprites.build_bookshelf()
             elif kind == "pedestal":
                 prop = self.sprites.build_pedestal()
+            elif kind == "cauldron":
+                prop = self.sprites.build_cauldron((self.ticks // 5 + phase) % 4)
+            elif kind == "weapon_rack":
+                prop = self.sprites.build_weapon_rack()
+            elif kind == "chest":
+                prop = self.sprites.build_chest()
             else:
-                continue
-            self.screen.blit(prop, prop.get_rect(center=(ix, iy)))
+                prop = self.sprites.build_gargoyle()
+            pw, ph = prop.get_size()
+            base_y = int(iy + TILE / 2 - 3)
+            self._blit_ground_shadow(ix, base_y - ph * 0.42, pw, ph)
+            if kind == "brazier":
+                halo = self.sprites.build_glow_halo(18)
+                self.screen.blit(halo, halo.get_rect(center=(ix, base_y - ph + 6)))
+                fire_positions.append((ix, base_y - ph + 5))
+            self.screen.blit(prop, prop.get_rect(midbottom=(ix, base_y)))
 
         for tx, ty, phase in self._torch_positions(room):
             frame = (self.ticks // 5 + phase) % 3
             flame = self.sprites.build_torch_flame(frame)
             self.screen.blit(flame, flame.get_rect(center=(int(tx), int(ty))))
+
+        # Rising ember / dust motes, derived from ticks so no render-time RNG.
+        for fx, fy in fire_positions:
+            for i in range(2):
+                rise = (self.ticks * 0.5 + i * 9 + (fx * 7 + fy * 3) % 11) % 20
+                mx = int(fx + math.sin((self.ticks + i * 40) * 0.08) * 3)
+                my = int(fy + 2 - rise * 0.6)
+                fade = max(0.0, 1.0 - rise / 20.0)
+                colour = (
+                    int(255 * fade),
+                    int(170 * fade),
+                    int(70 * fade),
+                )
+                if fade > 0.05:
+                    pygame.draw.circle(self.screen, colour, (mx, my), 1)
 
     def _blit_ground_shadow(
         self, cx: float, cy: float, w: int, h: int
@@ -693,7 +931,8 @@ class GameApp:
 
         for gen_idx, gen in enumerate(room.generators):
             if gen.alive:
-                spr = self.sprites.get_nest_sprite()
+                damaged = self._gen_hit_until.get(gen.gen_id, 0) > self.ticks
+                spr = self.sprites.get_nest_sprite(damaged=damaged)
                 pulse = 1.0 + 0.14 * math.sin(self.ticks * 0.13 + gen_idx * 1.7)
                 w, h = spr.get_size()
                 pulsing = pygame.transform.scale(spr, (int(w * pulse), int(h * pulse)))
@@ -704,8 +943,11 @@ class GameApp:
         for minion in room.minions:
             if not minion.alive:
                 continue
+            hit = self._minion_hit_until.get(minion.minion_id, 0) > self.ticks
             frames = self.sprites.get_enemy_frames(
-                minion.archetype, frightened=self.player.foolsbane_timer > 0.0
+                minion.archetype,
+                frightened=self.player.foolsbane_timer > 0.0,
+                hit=hit,
             )
             if minion.archetype == "blade":
                 fi = (self.ticks // 4 + minion.minion_id) % len(frames)
@@ -729,12 +971,16 @@ class GameApp:
             self._blit_ground_shadow(room.warlock.x, room.warlock.y, ww, wh)
             self.screen.blit(w_spr, w_spr.get_rect(center=(int(room.warlock.x), int(room.warlock.y))))
 
+        attacking = self.ticks < self.muzzle_flash_until
         p_frames = self.sprites.get_player_frames(
             facing=self.facing,
             moving=self.player_moving,
             flashing=self.loadout.is_low_energy,
+            attacking=attacking,
         )
-        if self.player_moving:
+        if attacking:
+            p_idx = (self.ticks // 2) % 4
+        elif self.player_moving:
             p_idx = 2 + (self.ticks // 4) % 2
         else:
             p_idx = (self.ticks // 16) % 2
@@ -766,13 +1012,17 @@ class GameApp:
             radius = 2 if p.life > 0.18 else 1
             pygame.draw.circle(self.screen, p.color, (int(p.x), int(p.y)), radius)
 
+        for popup in self.popups:
+            text = self.font_sm.render(popup.text, True, popup.color)
+            self.screen.blit(text, text.get_rect(center=(int(popup.x), int(popup.y))))
+
         vignette = self.sprites.build_vignette(int(PLAYFIELD_W), int(PLAYFIELD_H))
         self.screen.blit(vignette, (0, 0))
 
         self.hud.draw(self.screen, self.current_level, self.player, self.loadout, self.ticks)
 
         if self.mode == "RITUAL" and self.ritual is not None:
-            self.overlays.draw_ritual(self.screen, self.ritual)
+            self.overlays.draw_ritual(self.screen, self.ritual, self.sprites, self.ticks)
         elif self.mode == "SORCERY":
             self.overlays.draw_sorcery(
                 self.screen, self.loadout, self.player, self.sorcery_cat_idx, self.sorcery_tier_idx
@@ -797,6 +1047,11 @@ class GameApp:
             self.screen.blit(banner, banner.get_rect(centerx=240, y=20))
 
         pygame.display.flip()
+
+    def _ritual_mode_line(self) -> str:
+        if normalize_ritual_mode(self.ritual_mode) == RITUAL_MODE_EASY:
+            return "[M] RITUAL MODE: EASY (ANY SWAP)"
+        return "[M] RITUAL MODE: NORMAL (PAIR SWAP)"
 
     def _render_title_screen(self) -> None:
         self.screen.fill((16, 18, 28))
@@ -823,6 +1078,7 @@ class GameApp:
 
         lines = [
             "[0-9] EDIT SEED   [R] RANDOMIZE SEED",
+            self._ritual_mode_line(),
             "[ENTER] BEGIN QUEST",
             "[WASD/ARROWS] MOVE  [SPACE] FIRE  [X] EFFECT  [E] GLYPH",
         ]
@@ -863,3 +1119,11 @@ class GameApp:
             self.render()
             self.clock.tick(60)
         pygame.quit()
+
+
+def main() -> None:
+    GameApp().run()
+
+
+if __name__ == "__main__":
+    main()

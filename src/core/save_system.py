@@ -7,6 +7,7 @@ from typing import Any
 from src.core.dungeon_gen import DungeonLevel, generate_dungeon_level
 from src.core.energy_system import EnergyLoadoutState
 from src.systems.combat_sim import PlayerSimState
+from src.systems.ritual_combat import normalize_ritual_mode
 
 DEFAULT_SAVE_PATH = Path("savegame_ranarama.json")
 
@@ -17,6 +18,7 @@ def serialize_run_state(
     levels: dict[int, DungeonLevel],
     player: PlayerSimState,
     loadout: EnergyLoadoutState,
+    ritual_mode: str = "normal",
 ) -> dict[str, Any]:
     """Serializes the complete active game run into a JSON-compatible dictionary."""
     levels_payload: dict[str, Any] = {}
@@ -34,9 +36,10 @@ def serialize_run_state(
         levels_payload[str(lvl_idx)] = rooms_payload
 
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "master_seed": master_seed,
         "current_level_idx": current_level_idx,
+        "ritual_mode": normalize_ritual_mode(ritual_mode),
         "player": {
             "room_coord": list(player.room_coord),
             "x": player.x,
@@ -64,8 +67,11 @@ def save_game_to_file(
     levels: dict[int, DungeonLevel],
     player: PlayerSimState,
     loadout: EnergyLoadoutState,
+    ritual_mode: str = "normal",
 ) -> None:
-    payload = serialize_run_state(master_seed, current_level_idx, levels, player, loadout)
+    payload = serialize_run_state(
+        master_seed, current_level_idx, levels, player, loadout, ritual_mode
+    )
     path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
 
@@ -73,7 +79,14 @@ def restore_run_state(
     payload: dict[str, Any],
     spells_db: dict[str, dict[str, Any]],
     level_configs: list[dict[str, Any]],
-) -> tuple[int, int, dict[int, DungeonLevel], PlayerSimState, EnergyLoadoutState]:
+) -> tuple[
+    int,
+    int,
+    dict[int, DungeonLevel],
+    PlayerSimState,
+    EnergyLoadoutState,
+    str,
+]:
     """Rebuilds levels, player state, and spell loadout from a saved dictionary."""
     master_seed = int(payload["master_seed"])
     current_level_idx = int(payload["current_level_idx"])
@@ -134,13 +147,21 @@ def restore_run_state(
     loadout.max_energy = float(ldata["max_energy"])
     loadout.current_energy = float(ldata["current_energy"])
 
-    return master_seed, current_level_idx, levels, player, loadout
+    ritual_mode = normalize_ritual_mode(payload.get("ritual_mode"))
+    return master_seed, current_level_idx, levels, player, loadout, ritual_mode
 
 
 def load_game_from_file(
     path: Path,
     spells_db: dict[str, dict[str, Any]],
     level_configs: list[dict[str, Any]],
-) -> tuple[int, int, dict[int, DungeonLevel], PlayerSimState, EnergyLoadoutState]:
+) -> tuple[
+    int,
+    int,
+    dict[int, DungeonLevel],
+    PlayerSimState,
+    EnergyLoadoutState,
+    str,
+]:
     payload = json.loads(path.read_text(encoding="utf-8"))
     return restore_run_state(payload, spells_db, level_configs)

@@ -219,6 +219,65 @@ def _decoration_rooms():
                 yield level_index, master_seed, coord, room
 
 
+_EXPECTED_DECORATION_KINDS = frozenset(
+    {
+        "sconce",
+        "banner",
+        "shield",
+        "crest",
+        "crossed_swords",
+        "window_glass",
+        "window_slit",
+        "brazier",
+        "barrel",
+        "bookshelf",
+        "pedestal",
+        "cauldron",
+        "weapon_rack",
+        "chest",
+        "gargoyle",
+        "carpet_rug_2x2",
+        "carpet_runner_h",
+        "carpet_runner_v",
+    }
+)
+
+
+def test_decoration_kind_contract_is_exact() -> None:
+    assert dg.DECORATION_KINDS == _EXPECTED_DECORATION_KINDS
+    assert len(dg.DECORATION_KINDS) == 18
+
+
+def test_new_decoration_kinds_are_emitted_across_seeds() -> None:
+    observed: set[str] = set()
+    for level_index, master_seed in ((0, 1987), (3, 42), (7, 7), (5, 12345)):
+        lvl = generate_dungeon_level(level_index, master_seed)
+        for room in lvl.rooms.values():
+            observed.update(kind for kind, _, _ in room.decorations)
+
+    new_kinds = {
+        "shield",
+        "crest",
+        "crossed_swords",
+        "window_glass",
+        "window_slit",
+        "cauldron",
+        "weapon_rack",
+        "chest",
+        "gargoyle",
+    }
+    missing = new_kinds - observed
+    assert not missing, f"new decoration kinds never emitted: {sorted(missing)}"
+    assert observed <= dg.DECORATION_KINDS
+
+
+def test_room_decoration_count_is_capped() -> None:
+    for level_index, master_seed, coord, room in _decoration_rooms():
+        assert len(room.decorations) <= dg._MAX_DECORATIONS, (
+            f"room {coord} (level {level_index}, seed {master_seed}) has too many decorations"
+        )
+
+
 def test_decorations_are_deterministic() -> None:
     for level_index, master_seed in ((0, 1987), (5, 42)):
         lvl_a = generate_dungeon_level(level_index, master_seed)
@@ -286,4 +345,80 @@ def test_decorations_do_not_perturb_entity_placement(monkeypatch) -> None:
     without_decor = generate_dungeon_level(level_index=3, master_seed=1987)
 
     assert _entities(with_decor) == _entities(without_decor)
+
+
+_CARPET_SIZES = {
+    "carpet_rug_2x2": (2 * dg.TILE, 2 * dg.TILE),
+    "carpet_runner_h": (2 * dg.TILE, dg.TILE),
+    "carpet_runner_v": (dg.TILE, 2 * dg.TILE),
+}
+
+
+def test_carpets_use_corner_anchors_and_fit_playfield() -> None:
+    observed: set[str] = set()
+    for level_index, master_seed, coord, room in _decoration_rooms():
+        for kind, x, y in room.decorations:
+            if not kind.startswith("carpet_"):
+                continue
+            assert kind in _CARPET_SIZES, f"unexpected carpet kind {kind} in {coord}"
+            w, h = _CARPET_SIZES[kind]
+            assert x % dg.TILE == 0, f"carpet x {x} not cell-aligned in {coord}"
+            assert (y - dg.GRID_ORIGIN_Y) % dg.TILE == 0, (
+                f"carpet y {y} not cell-aligned in {coord}"
+            )
+            assert x + w <= dg.PLAYFIELD_W, f"carpet overruns playfield in {coord}"
+            assert y + h <= dg.PLAYFIELD_H, f"carpet overruns playfield in {coord}"
+            observed.add(kind)
+    assert observed == set(_CARPET_SIZES), f"missing rug kinds: {set(_CARPET_SIZES) - observed}"
+
+
+def test_sconces_sit_on_wall_with_floor_below_and_fit_playfield() -> None:
+    saw_sconce = False
+    for level_index, master_seed, coord, room in _decoration_rooms():
+        reach = dg.reachable_floor_cells(room)
+        for kind, x, y in room.decorations:
+            if kind != "sconce":
+                continue
+            saw_sconce = True
+            col = int(x // dg.TILE)
+            row = int((y - dg.GRID_ORIGIN_Y) // dg.TILE)
+            assert _cell_in_wall(room, col, row), f"sconce not on wall in {coord}"
+            assert (col, row + 1) in reach, f"sconce {coord} lacks floor directly south"
+            assert x - 8 >= 0 and y - 12 >= 0
+            assert x + 8 <= dg.PLAYFIELD_W and y + 12 <= dg.PLAYFIELD_H
+    assert saw_sconce, "no sconce emitted across sampled rooms"
+
+
+def test_wall_props_have_solid_in_bounds_span_neighbours() -> None:
+    wall_prop_kinds = {"shield", "crest", "crossed_swords", "window_glass", "window_slit"}
+    for level_index, master_seed, coord, room in _decoration_rooms():
+        for kind, x, y in room.decorations:
+            if kind not in wall_prop_kinds:
+                continue
+            face = _face_for_anchor(room, x, y)
+            assert face is not None, f"wall prop {kind} not on a face in {coord}"
+            col, row, dc, _dr = face
+            if dc == 0:
+                neighbours = ((col - 1, row), (col + 1, row))
+            else:
+                neighbours = ((col, row - 1), (col, row + 1))
+            for c, r in neighbours:
+                assert 0 <= c < dg.GRID_W and 0 <= r < dg.GRID_H, (
+                    f"wall prop {kind} span neighbour out of bounds in {coord}"
+                )
+                assert _cell_in_wall(room, c, r), (
+                    f"wall prop {kind} span neighbour not solid wall in {coord}"
+                )
+
+
+def _face_for_anchor(
+    room: dg.RoomState, x: float, y: float
+) -> tuple[int, int, int, int] | None:
+    for row in range(dg.GRID_H):
+        for col in range(dg.GRID_W):
+            for dc, dr in ((0, -1), (0, 1), (-1, 0), (1, 0)):
+                ax, ay = dg._face_anchor(col, row, dc, dr)
+                if abs(ax - x) < 0.01 and abs(ay - y) < 0.01:
+                    return col, row, dc, dr
+    return None
 

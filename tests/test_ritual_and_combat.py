@@ -24,7 +24,15 @@ from src.systems.combat_sim import (
     resolve_circle_aabb,
     step_room_simulation,
 )
-from src.systems.ritual_combat import TARGET_WORD, RitualSession, scatter_warlock_runes
+from src.systems.ritual_combat import (
+    RITUAL_MODE_EASY,
+    RITUAL_MODE_NORMAL,
+    TARGET_WORD,
+    RitualSession,
+    adjacent_only_for_mode,
+    normalize_ritual_mode,
+    scatter_warlock_runes,
+)
 
 Rect = tuple[float, float, float, float]
 
@@ -223,6 +231,78 @@ def test_ritual_combat_timeout_loses() -> None:
     outcome = session.tick(warlock.ritual_duration + 1.0)
     assert outcome == "LOST"
     assert warlock.defeated is False
+
+
+def test_normalize_ritual_mode_and_adjacent_flag() -> None:
+    assert normalize_ritual_mode("easy") == RITUAL_MODE_EASY
+    for value in (None, "", "normal", "EASY", "legendary"):
+        assert normalize_ritual_mode(value) == RITUAL_MODE_NORMAL
+    assert adjacent_only_for_mode("normal") is True
+    assert adjacent_only_for_mode(None) is True
+    assert adjacent_only_for_mode("easy") is False
+
+
+def test_ritual_session_defaults_and_start_flag() -> None:
+    rng = random.Random(11)
+    lvl = generate_dungeon_level(level_index=0, master_seed=11)
+    warlock = next(r.warlock for r in lvl.rooms.values() if r.warlock is not None)
+
+    assert RitualSession(warlock, list(TARGET_WORD)).adjacent_only is False
+    assert isinstance(RitualSession.start(warlock, rng), RitualSession)
+    assert RitualSession.start(warlock, rng).adjacent_only is False
+    assert RitualSession.start(warlock, rng, adjacent_only=True).adjacent_only is True
+
+
+def _warlock_for_ritual(seed: int):
+    lvl = generate_dungeon_level(level_index=0, master_seed=seed)
+    return next(r.warlock for r in lvl.rooms.values() if r.warlock is not None)
+
+
+def test_normal_move_cursor_clamps_without_wrap() -> None:
+    warlock = _warlock_for_ritual(202)
+    session = RitualSession(
+        warlock, ["A"] * 8, adjacent_only=True
+    )
+    for _ in range(20):
+        session.move_cursor(1)
+    assert session.cursor_index == 6
+    for _ in range(20):
+        session.move_cursor(-1)
+    assert session.cursor_index == 0
+
+    short = RitualSession(warlock, ["A"], adjacent_only=True)
+    short.move_cursor(1)
+    assert short.cursor_index == 0
+    short.move_cursor(-1)
+    assert short.cursor_index == 0
+
+
+def test_normal_press_action_swaps_adjacent_pair_only() -> None:
+    warlock = _warlock_for_ritual(303)
+    session = RitualSession(
+        warlock,
+        ["B", "A", "C", "D", "E", "F", "G", "H"],
+        cursor_index=0,
+        adjacent_only=True,
+    )
+    assert session.press_action() == "SWAPPED"
+    assert session.slots[:2] == ["A", "B"]
+    assert session.selected_index is None
+    assert session.cursor_index == 0
+    # Never enters the EASY select state.
+    assert session.press_action() != "SELECTED"
+
+
+def test_normal_press_action_solves_word_and_defeats_warlock() -> None:
+    warlock = _warlock_for_ritual(404)
+    almost = list(TARGET_WORD)
+    almost[0], almost[1] = almost[1], almost[0]
+    session = RitualSession(warlock, almost, cursor_index=0, adjacent_only=True)
+
+    assert session.press_action() == "WON"
+    assert "".join(session.slots) == TARGET_WORD
+    assert session.outcome == "WON"
+    assert warlock.defeated is True
 
 
 def test_scattered_runes_lock_weapons_until_collected_or_expired() -> None:
