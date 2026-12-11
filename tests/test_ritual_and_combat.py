@@ -22,6 +22,7 @@ from src.systems.combat_sim import (
     Projectile,
     can_fire_weapons,
     effective_wall_rects,
+    move_circle_with_slide,
     resolve_circle_aabb,
     step_room_simulation,
 )
@@ -89,6 +90,45 @@ def test_player_cannot_enter_wall_and_slides_along_it() -> None:
         assert _circle_clear(player.x, player.y, PLAYER_RADIUS, room.wall_rects)
     assert player.y > start_y + 40.0
     assert player.x <= 240.0 - PLAYER_RADIUS + 1e-3
+
+
+def test_move_circle_with_slide_slides_along_inside_corner() -> None:
+    vertical: Rect = (200.0, 0.0, 40.0, 100.0)
+    horizontal: Rect = (200.0, 100.0, 240.0, 40.0)
+    rects = [vertical, horizontal]
+
+    x, y = move_circle_with_slide(180.0, 60.0, 30.0, 30.0, 10.0, rects)
+
+    assert x == pytest.approx(190.0)
+    assert y == pytest.approx(90.0)
+    assert _circle_clear(x, y, 10.0, rects)
+
+
+def test_player_diagonal_at_doorway_jamb_slides_and_transitions() -> None:
+    lvl = generate_dungeon_level(level_index=0, master_seed=1987)
+    coord, room = next(
+        (c, r)
+        for c, r in lvl.rooms.items()
+        if "N" in r.doors and (c[0], c[1] - 1) in lvl.rooms
+    )
+    walls = effective_wall_rects(room, False)
+    player = PlayerSimState(room_coord=coord, x=PLAYFIELD_W * 0.5 - 50.0, y=60.0)
+    rng = random.Random(9)
+
+    start_x = player.x
+    max_x_before_transition = start_x
+    transitioned = False
+    for _ in range(60):
+        events = step_room_simulation(lvl, player, [], 1.0, -1.0, False, {}, rng, 0.05)
+        assert _circle_clear(player.x, player.y, PLAYER_RADIUS, walls)
+        max_x_before_transition = max(max_x_before_transition, player.x)
+        if events.room_changed:
+            transitioned = True
+            break
+
+    assert transitioned
+    assert max_x_before_transition > start_x
+    assert player.room_coord == (coord[0], coord[1] - 1)
 
 
 def test_minions_slide_around_pillar_without_clipping() -> None:
@@ -392,3 +432,73 @@ def test_scattered_runes_lock_weapons_until_collected_or_expired() -> None:
     ev2 = step_room_simulation(lvl, player, projectiles, 0.0, 0.0, True, weapon, rng, dt=0.016)
     assert ev2.fired is True
     assert len(projectiles) == 1
+
+
+def test_ritual_tick_large_dt_expires_without_underflow() -> None:
+    warlock = _warlock_for_tier(2)
+    session = RitualSession(warlock, ["Z"] * len(TARGET_WORD), time_remaining=0.05)
+    session.time_remaining = 0.05
+
+    assert session.tick(1000.0) == "LOST"
+    assert session.time_remaining == 0.0
+    assert session.outcome == "LOST"
+    assert warlock.defeated is False
+
+
+def test_ritual_tick_clamps_negative_dt() -> None:
+    warlock = _warlock_for_tier(2)
+    session = RitualSession(warlock, ["Z"] * len(TARGET_WORD), time_remaining=5.0)
+
+    assert session.tick(-3.0) == "ACTIVE"
+    assert session.time_remaining == pytest.approx(5.0)
+
+
+def test_ritual_tick_solve_wins_on_expiry_tick() -> None:
+    warlock = _warlock_for_tier(2)
+    session = RitualSession(warlock, list(TARGET_WORD), time_remaining=0.05)
+
+    assert session.tick(0.05) == "WON"
+    assert session.time_remaining == 0.0
+    assert session.outcome == "WON"
+    assert warlock.defeated is True
+
+
+def test_ritual_press_action_solves_at_zero_time() -> None:
+    warlock = _warlock_for_tier(2)
+    almost = list(TARGET_WORD)
+    almost[0], almost[1] = almost[1], almost[0]
+    session = RitualSession(warlock, almost, time_remaining=0.0, adjacent_only=True)
+
+    assert session.press_action() == "WON"
+    assert session.outcome == "WON"
+    assert warlock.defeated is True
+
+
+def test_ritual_press_action_non_solving_swap_at_zero_time_loses() -> None:
+    warlock = _warlock_for_tier(2)
+    session = RitualSession(
+        warlock, ["B", "A", "C", "D", "E", "F", "G", "H"],
+        time_remaining=0.0,
+        adjacent_only=True,
+    )
+
+    assert session.press_action() == "LOST"
+    assert session.outcome == "LOST"
+    assert warlock.defeated is False
+
+
+def test_ritual_session_restarts_fully_reset_after_win() -> None:
+    warlock = _warlock_for_tier(2)
+    almost = list(TARGET_WORD)
+    almost[0], almost[1] = almost[1], almost[0]
+    won = RitualSession(warlock, almost, adjacent_only=True)
+    assert won.press_action() == "WON"
+
+    fresh = RitualSession.start(warlock, random.Random(2026), adjacent_only=True)
+    assert fresh.outcome == "ACTIVE"
+    assert fresh.cursor_index == 0
+    assert fresh.selected_index is None
+    assert fresh.time_remaining == warlock.ritual_duration
+    assert fresh.max_time == warlock.ritual_duration
+    assert fresh.slots is not won.slots
+    assert "".join(fresh.slots) != TARGET_WORD

@@ -21,7 +21,12 @@ from src.core.dungeon_gen import (
     generate_dungeon_level,
 )
 from src.core.energy_system import EnergyLoadoutState
-from src.core.save_system import DEFAULT_SAVE_PATH, load_game_from_file, save_game_to_file
+from src.core.save_system import (
+    DEFAULT_SAVE_PATH,
+    SaveGameError,
+    load_game_from_file,
+    save_game_to_file,
+)
 from src.render.hud_renderer import HudRenderer
 from src.render.overlay_renderer import CATEGORIES, OverlayRenderer
 from src.render.sound_fx import SoundFX
@@ -90,6 +95,8 @@ class _Popup:
 
 
 class GameApp:
+    MAX_FRAME_DT: float = 0.05
+
     def __init__(
         self,
         master_seed: int = 1987,
@@ -129,6 +136,7 @@ class GameApp:
         show_title = (not headless) if start_on_title is None else start_on_title
         self.mode = "TITLE" if show_title else "EXPLORE"
         self.ticks = 0
+        self.last_dt = 0.0
         self.running = True
         self._sync_audio_track()
 
@@ -142,9 +150,32 @@ class GameApp:
             track = "dungeon"
         self.sound.play_track(track)
 
+    def _seed_rngs(self, master_seed: int) -> None:
+        self.rng = random.Random(master_seed)
+        self.fx_rng = random.Random((master_seed * 7919 + 13) & 0x7FFFFFFF)
+
+    def _reset_transient_state(self) -> None:
+        """Clear per-run gameplay/FX state; preserve ritual_mode/style/mute."""
+        self.projectiles: list[Projectile] = []
+        self.ritual: RitualSession | None = None
+        self.particles: list[_Particle] = []
+        self.popups: list[_Popup] = []
+        self._minion_hp: dict[int, float] = {}
+        self._gen_hp: dict[int, float] = {}
+        self._minion_hit_until: dict[int, int] = {}
+        self._gen_hit_until: dict[int, int] = {}
+        self.muzzle_flash_until = 0
+        self.player_moving = False
+        self.facing = "S"
+        self.status_banner = ""
+        self.status_timer = 0.0
+        self.sorcery_cat_idx = 0
+        self.sorcery_tier_idx = 0
+        self.travel_sel_idx = 0
+
     def _init_new_run(self, master_seed: int) -> None:
         self.master_seed = master_seed
-        self.rng = random.Random(master_seed)
+        self._seed_rngs(master_seed)
         self.levels: dict[int, DungeonLevel] = {
             cfg["level_index"]: generate_dungeon_level(
                 level_index=cfg["level_index"],
@@ -157,21 +188,7 @@ class GameApp:
         self.current_level_idx = 0
         self.loadout = EnergyLoadoutState(spells_db=self.spells_db)
         self.player = PlayerSimState(room_coord=self.current_level.spawn_coord)
-        self.projectiles: list[Projectile] = []
-        self.ritual: RitualSession | None = None
-        self.sorcery_cat_idx = 0
-        self.sorcery_tier_idx = 0
-        self.travel_sel_idx = 0
-        self.fx_rng = random.Random((master_seed * 7919 + 13) & 0x7FFFFFFF)
-        self.particles: list[_Particle] = []
-        self.popups: list[_Popup] = []
-        self._minion_hp: dict[int, float] = {}
-        self._gen_hp: dict[int, float] = {}
-        self._minion_hit_until: dict[int, int] = {}
-        self._gen_hit_until: dict[int, int] = {}
-        self.muzzle_flash_until = 0
-        self.player_moving = False
-        self.facing = "S"
+        self._reset_transient_state()
 
     @property
     def current_level(self) -> DungeonLevel:
@@ -331,7 +348,7 @@ class GameApp:
                 )
                 self.ritual_mode = new_mode
                 self.sound.play_sfx("glyph_activate")
-            elif key == pygame.K_F9 and self.save_path.exists():
+            elif key == pygame.K_F9:
                 self._load_saved_run()
             elif event.unicode.isdigit() and len(self.seed_input) < 9:
                 self.seed_input += event.unicode
@@ -339,6 +356,7 @@ class GameApp:
 
         if self.mode in ("GAME_OVER", "VICTORY"):
             if key in (pygame.K_RETURN, pygame.K_SPACE):
+                self._reset_transient_state()
                 self.mode = "TITLE"
             elif key == pygame.K_ESCAPE:
                 self.running = False
@@ -357,6 +375,8 @@ class GameApp:
                     self.sound.play_sfx("ritual_swap")
                 elif res == "WON":
                     self._resolve_ritual_win()
+                elif res == "LOST":
+                    self._resolve_ritual_loss()
             return
 
         if self.mode == "SORCERY":
@@ -374,9 +394,8 @@ class GameApp:
                 )
                 self.sound.play_sfx("pickup_item")
                 self._set_banner("QUEST SAVED TO GRIMOIRE")
-            elif key == pygame.K_F9 and self.save_path.exists():
+            elif key == pygame.K_F9:
                 self._load_saved_run()
-                self.mode = "EXPLORE"
             elif key in (pygame.K_LEFT, pygame.K_a):
                 self.sorcery_cat_idx = (self.sorcery_cat_idx - 1) % len(CATEGORIES)
             elif key in (pygame.K_RIGHT, pygame.K_d):
@@ -438,21 +457,36 @@ class GameApp:
             self.sound.play_sfx("spell_cast")
             self._set_banner(msg.upper())
 
-    def _load_saved_run(self) -> None:
-        (
-            self.master_seed,
-            self.current_level_idx,
-            self.levels,
-            self.player,
-            self.loadout,
-            self.ritual_mode,
-        ) = load_game_from_file(self.save_path, self.spells_db, self.level_configs)
-        self.projectiles.clear()
-        self.ritual = None
+    def _load_saved_run(self) -> bool:
+        try:
+            (
+                self.master_seed,
+                self.current_level_idx,
+                self.levels,
+                self.player,
+                self.loadout,
+                self.ritual_mode,
+            ) = load_game_from_file(self.save_path, self.spells_db, self.level_configs)
+        except SaveGameError:
+            self._set_banner("SAVED QUEST COULD NOT BE RESTORED")
+            return False
+        self._reset_transient_state()
+        self._seed_rngs(self.master_seed)
+        self.facing = self._facing_name(self.player.facing_x, self.player.facing_y)
+        self.mode = "EXPLORE"
         self.sound.play_sfx("glyph_activate")
+        self._sync_audio_track()
         self._set_banner("SAVED QUEST RESTORED")
+        return True
+
+    @staticmethod
+    def _clamp_dt(dt: float) -> float:
+        """Clamp to [0.0, MAX_FRAME_DT]."""
+        return max(0.0, min(float(dt), GameApp.MAX_FRAME_DT))
 
     def step(self, dt: float) -> None:
+        dt = self._clamp_dt(dt)
+        self.last_dt = dt
         self._sync_audio_track()
         self.ticks += 1
         if self.status_timer > 0.0:
@@ -468,12 +502,7 @@ class GameApp:
             if outcome == "WON":
                 self._resolve_ritual_win()
             elif outcome == "LOST":
-                self.sound.play_sfx("ritual_lose")
-                self.loadout.trigger_power_burnout()
-                self.player.x = PLAYFIELD_W * 0.5
-                self.player.y = PLAYFIELD_H - 48.0
-                self.ritual = None
-                self.mode = "GAME_OVER" if self.loadout.game_over else "EXPLORE"
+                self._resolve_ritual_loss()
             return
 
         if self.mode != "EXPLORE":
@@ -569,6 +598,7 @@ class GameApp:
             return
 
         if events.triggered_warlock is not None:
+            self.projectiles.clear()
             self.ritual = RitualSession.start(
                 events.triggered_warlock,
                 self.rng,
@@ -584,12 +614,24 @@ class GameApp:
         scatter_warlock_runes(room, self.ritual.warlock.x, self.ritual.warlock.y, self.rng)
         self.player.score += 500 * self.ritual.warlock.tier
         self.ritual = None
+        self.projectiles.clear()
 
         if self.total_remaining_warlocks == 0:
             self.player.score += 10000
             self.mode = "VICTORY"
         else:
             self.mode = "EXPLORE"
+
+    def _resolve_ritual_loss(self) -> None:
+        if self.ritual is None:
+            return
+        self.sound.play_sfx("ritual_lose")
+        self.loadout.trigger_power_burnout()
+        self.player.x = PLAYFIELD_W * 0.5
+        self.player.y = PLAYFIELD_H - 48.0
+        self.ritual = None
+        self.projectiles.clear()
+        self.mode = "GAME_OVER" if self.loadout.game_over else "EXPLORE"
 
     def _is_wall_cell(self, room, col: int, row: int) -> bool:
         if not (0 <= col < GRID_W and 0 <= row < GRID_H):
@@ -1336,13 +1378,12 @@ class GameApp:
         self.screen.blit(prompt, prompt.get_rect(centerx=LOGICAL_W // 2, y=256))
 
     def run(self) -> None:
-        dt = 1.0 / 60.0
         while self.running:
             for event in pygame.event.get():
                 self.handle_event(event)
-            self.step(dt)
+            elapsed_ms = self.clock.tick(60)
+            self.step(elapsed_ms / 1000.0)
             self.render()
-            self.clock.tick(60)
         pygame.quit()
 
 

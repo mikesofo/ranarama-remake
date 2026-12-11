@@ -106,6 +106,9 @@ class RitualSession:
             self.outcome = "WON"
             self.warlock.defeated = True
             return "WON"
+        if self.time_remaining <= 0.0:
+            self.outcome = "LOST"
+            return "LOST"
         return "SWAPPED"
 
     def press_action(self) -> str:
@@ -136,9 +139,10 @@ class RitualSession:
         return self._resolve_after_swap()
 
     def tick(self, dt: float) -> str:
+        """Clamp dt >= 0. A solved word wins even at 0.0s; otherwise expiry loses."""
         if self.outcome != "ACTIVE":
             return self.outcome
-        self.time_remaining = max(0.0, self.time_remaining - dt)
+        self.time_remaining = max(0.0, self.time_remaining - max(0.0, dt))
         if "".join(self.slots) == TARGET_WORD:
             self.outcome = "WON"
             self.warlock.defeated = True

@@ -73,6 +73,23 @@ def resolve_circle_aabb(
     return cx, cy
 
 
+def move_circle_with_slide(
+    px: float,
+    py: float,
+    dx: float,
+    dy: float,
+    radius: float,
+    rects: list[tuple[float, float, float, float]],
+) -> tuple[float, float]:
+    """Apply dx then resolve, then dy then resolve; return a non-penetrating center."""
+    cx, cy = px, py
+    if dx != 0.0:
+        cx, cy = resolve_circle_aabb(cx + dx, cy, radius, rects)
+    if dy != 0.0:
+        cx, cy = resolve_circle_aabb(cx, cy + dy, radius, rects)
+    return cx, cy
+
+
 def _door_opening_rect(direction: Direction) -> Rect:
     cells = DOOR_OPEN_CELLS[direction]
     xs = [GRID_ORIGIN_X + col * TILE for col, _ in cells]
@@ -238,9 +255,10 @@ def step_room_simulation(
     if mag > 0.0:
         nx, ny = move_x / mag, move_y / mag
         player.facing_x, player.facing_y = nx, ny
-        player.x += nx * player.speed * dt
-        player.y += ny * player.speed * dt
-        player.x, player.y = resolve_circle_aabb(player.x, player.y, PLAYER_RADIUS, walls)
+        step = player.speed * dt
+        player.x, player.y = move_circle_with_slide(
+            player.x, player.y, nx * step, ny * step, PLAYER_RADIUS, walls
+        )
 
     transitioned = _check_door_transition(level, player)
     if transitioned:
@@ -349,8 +367,8 @@ def step_room_simulation(
         if d > 1e-4:
             minion.vx = (dx / d) * minion.speed
             minion.vy = (dy / d) * minion.speed
-        minion.x, minion.y = resolve_circle_aabb(
-            minion.x + minion.vx * dt, minion.y + minion.vy * dt, MINION_RADIUS, walls
+        minion.x, minion.y = move_circle_with_slide(
+            minion.x, minion.y, minion.vx * dt, minion.vy * dt, MINION_RADIUS, walls
         )
         minion.x = max(0.0, min(PLAYFIELD_W, minion.x))
         minion.y = max(0.0, min(PLAYFIELD_H, minion.y))

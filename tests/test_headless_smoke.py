@@ -2568,3 +2568,418 @@ def test_both_styles_32bar_goldberg_score(monkeypatch) -> None:
         assert len(set(ritual[section]["leads"])) >= 12, (
             "ritual twin leads need a fast scalar run of distinct pitches"
         )
+
+
+def _dirty_transient(app) -> None:
+    app.projectiles = [object()]
+    app.ritual = object()
+    app.particles = [object()]
+    app.popups = [object()]
+    app._minion_hp = {1: 5.0}
+    app._gen_hp = {2: 7.0}
+    app._minion_hit_until = {1: 99}
+    app._gen_hit_until = {2: 99}
+    app.muzzle_flash_until = 42
+    app.player_moving = True
+    app.facing = "N"
+    app.status_banner = "STALE"
+    app.status_timer = 3.0
+    app.sorcery_cat_idx = 2
+    app.sorcery_tier_idx = 5
+    app.travel_sel_idx = 1
+
+
+def _assert_transient_cleared(app) -> None:
+    assert app.projectiles == []
+    assert app.ritual is None
+    assert app.particles == []
+    assert app.popups == []
+    assert app._minion_hp == {}
+    assert app._gen_hp == {}
+    assert app._minion_hit_until == {}
+    assert app._gen_hit_until == {}
+    assert app.muzzle_flash_until == 0
+    assert app.player_moving is False
+    assert app.sorcery_cat_idx == 0
+    assert app.sorcery_tier_idx == 0
+    assert app.travel_sel_idx == 0
+
+
+def test_new_game_clears_transient_state_but_keeps_preferences(tmp_path) -> None:
+    app = GameApp(headless=True, start_on_title=True, save_path=tmp_path / "save.json")
+    app.ritual_mode = "easy"
+    app.sound.set_style("metal")
+    _dirty_transient(app)
+
+    app.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN, unicode="\r"))
+
+    assert app.mode == "EXPLORE"
+    _assert_transient_cleared(app)
+    assert app.status_banner == ""
+    assert app.status_timer == 0.0
+    assert app.ritual_mode == "easy"
+    assert app.sound.style == "metal"
+    pygame.quit()
+
+
+def test_load_clears_transient_state_reseeds_and_syncs_audio(tmp_path) -> None:
+    import random
+
+    save_path = tmp_path / "save.json"
+    source = GameApp(headless=True, save_path=save_path)
+    source.ritual_mode = "easy"
+    source.mode = "SORCERY"
+    source.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_F5, unicode=""))
+    master_seed = source.master_seed
+
+    loaded = GameApp(headless=True, start_on_title=True, save_path=save_path)
+    _dirty_transient(loaded)
+    loaded.rng.random()
+    loaded.fx_rng.random()
+
+    loaded.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_F9, unicode=""))
+
+    assert loaded.mode == "EXPLORE"
+    assert loaded.ritual_mode == "easy"
+    assert loaded.sound.current_track == "dungeon"
+    _assert_transient_cleared(loaded)
+    assert loaded.facing == "N"
+    assert loaded.rng.random() == random.Random(master_seed).random()
+    assert loaded.fx_rng.random() == random.Random(
+        (master_seed * 7919 + 13) & 0x7FFFFFFF
+    ).random()
+    pygame.quit()
+
+
+def test_load_corrupt_save_returns_false_and_leaves_run_untouched(tmp_path) -> None:
+    save_path = tmp_path / "save.json"
+    app = GameApp(headless=True, start_on_title=True, save_path=save_path)
+    app.player.score = 777
+    app.master_seed = 123
+    _dirty_transient(app)
+    before_state = (app.master_seed, app.player.score, len(app.particles))
+    save_path.write_text("{not json", encoding="utf-8")
+
+    assert app._load_saved_run() is False
+
+    assert app.mode == "TITLE"
+    assert app.status_banner
+    assert (app.master_seed, app.player.score, len(app.particles)) == before_state
+    pygame.quit()
+
+
+def test_load_missing_save_from_title_stays_on_title(tmp_path) -> None:
+    app = GameApp(
+        headless=True, start_on_title=True, save_path=tmp_path / "missing.json"
+    )
+    app.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_F9, unicode=""))
+    assert app.mode == "TITLE"
+    assert app.status_banner
+    pygame.quit()
+
+
+def test_return_to_title_from_game_over_clears_fx(tmp_path) -> None:
+    app = GameApp(headless=True, save_path=tmp_path / "save.json")
+    app.mode = "GAME_OVER"
+    _dirty_transient(app)
+
+    app.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN, unicode="\r"))
+
+    assert app.mode == "TITLE"
+    assert app.particles == []
+    assert app.popups == []
+    assert app._minion_hit_until == {}
+    assert app._gen_hit_until == {}
+    pygame.quit()
+
+
+def _ritual_warlock():
+    from src.core.dungeon_gen import Warlock
+
+    return Warlock(
+        warlock_id=1,
+        name="Warlock Tier 1",
+        tier=1,
+        x=200.0,
+        y=160.0,
+        scramble_swaps=4,
+        ritual_duration=16.0,
+    )
+
+
+def test_ritual_entry_clears_projectiles(monkeypatch) -> None:
+    from src.render import game_app as game_app_module
+    from src.systems.combat_sim import Projectile, SimEvents
+    from src.systems.ritual_combat import RitualSession
+
+    app = GameApp(master_seed=1987, headless=True)
+    app.mode = "EXPLORE"
+    app.projectiles.append(
+        Projectile(x=10.0, y=10.0, vx=0.0, vy=0.0, damage=1.0, remaining_range=100.0)
+    )
+    monkeypatch.setattr(
+        game_app_module,
+        "step_room_simulation",
+        lambda **_kwargs: SimEvents(triggered_warlock=_ritual_warlock()),
+    )
+
+    app.step(1.0 / 60.0)
+
+    assert app.mode == "RITUAL"
+    assert isinstance(app.ritual, RitualSession)
+    assert app.projectiles == []
+
+
+def test_ritual_win_clears_state_and_projectiles() -> None:
+    import random
+
+    from src.systems.combat_sim import Projectile
+    from src.systems.ritual_combat import TARGET_WORD, RitualSession
+
+    app = GameApp(master_seed=1987, headless=True)
+    app.ritual = RitualSession.start(_ritual_warlock(), random.Random(7))
+    app.mode = "RITUAL"
+    app.ritual.slots = list(TARGET_WORD)
+    app.ritual.time_remaining = 0.0
+    app.projectiles.append(
+        Projectile(x=10.0, y=10.0, vx=0.0, vy=0.0, damage=1.0, remaining_range=100.0)
+    )
+
+    app.step(0.0)
+
+    assert app.ritual is None
+    assert app.projectiles == []
+    assert app.mode in ("EXPLORE", "VICTORY")
+    pygame.quit()
+
+
+def test_ritual_loss_clears_state_and_projectiles() -> None:
+    import random
+
+    from src.systems.combat_sim import Projectile
+    from src.systems.ritual_combat import RitualSession
+
+    app = GameApp(master_seed=1987, headless=True)
+    app.ritual = RitualSession.start(_ritual_warlock(), random.Random(7))
+    app.ritual.slots = ["Z"] * len(app.ritual.slots)
+    app.ritual.time_remaining = 0.0
+    app.mode = "RITUAL"
+    app.projectiles.append(
+        Projectile(x=10.0, y=10.0, vx=0.0, vy=0.0, damage=1.0, remaining_range=100.0)
+    )
+
+    app.step(0.01)
+
+    assert app.ritual is None
+    assert app.projectiles == []
+    assert app.mode in ("EXPLORE", "GAME_OVER")
+    pygame.quit()
+
+
+def test_frame_dt_clamp_direct_callers() -> None:
+    app = GameApp(master_seed=1987, headless=True)
+    assert app.MAX_FRAME_DT == 0.05
+    assert app.last_dt == 0.0
+
+    app.step(5.0)
+    assert app.last_dt == 0.05, "large dt must clamp to MAX_FRAME_DT"
+    assert app._clamp_dt(5.0) == 0.05
+    assert app._clamp_dt(0.016) == 0.016
+
+    app.step(-1.0)
+    assert app.last_dt == 0.0, "negative dt must clamp to zero"
+    assert app._clamp_dt(-1.0) == 0.0
+    pygame.quit()
+
+
+def test_frame_dt_clamp_bounds_advancement(monkeypatch) -> None:
+    app = GameApp(master_seed=1987, headless=True)
+    app.status_timer = 10.0
+    start_x = app.player.x
+
+    pressed = {pygame.K_RIGHT: True}
+
+    def fake_pressed():
+        return type("Keys", (), {"__getitem__": lambda _self, key: pressed.get(key, False)})()
+
+    monkeypatch.setattr(pygame.key, "get_pressed", fake_pressed)
+
+    app.step(5.0)
+
+    max_displacement = app.player.speed * app.MAX_FRAME_DT + 1e-6
+    assert app.player.x - start_x <= max_displacement, "large dt must not over-advance player"
+    assert app.status_timer >= 0.0, "status_timer must never go negative"
+    assert app.status_timer >= 10.0 - app.MAX_FRAME_DT - 1e-6, (
+        "a clamped step must only advance timers by at most MAX_FRAME_DT"
+    )
+    pygame.quit()
+
+
+def test_run_uses_clock_tick_once_per_frame(monkeypatch) -> None:
+    app = GameApp(master_seed=1987, headless=True)
+
+    ticks: list[int] = []
+    steps: list[float] = []
+
+    def fake_tick(framerate=0):
+        ticks.append(framerate)
+        return 1000
+
+    app.clock = type("Clock", (), {"tick": staticmethod(fake_tick)})()
+
+    original_step = app.step
+
+    def spy_step(dt):
+        steps.append(dt)
+        original_step(dt)
+        app.running = False
+
+    monkeypatch.setattr(app, "step", spy_step)
+
+    app.run()
+
+    assert ticks == [60], "run must call clock.tick(60) exactly once per frame"
+    assert len(steps) == len(ticks) == 1, "step must be called once per frame with real elapsed time"
+    assert steps == [1.0], "step must receive real elapsed seconds from clock.tick"
+    pygame.quit()
+
+
+def test_soundfx_reserves_music_channel_and_loop_uses_it(monkeypatch) -> None:
+    from src.render import sound_fx
+
+    reserved: list[int] = []
+    original_reserved = pygame.mixer.set_reserved
+
+    def spy_reserved(count):
+        reserved.append(count)
+        return original_reserved(count)
+
+    monkeypatch.setattr(pygame.mixer, "set_reserved", spy_reserved)
+    samples = sound_fx.synth_track("chiptune", "title", 8000)[:2000]
+    monkeypatch.setattr(sound_fx, "synth_track", lambda *args, **kwargs: samples)
+
+    pygame.mixer.quit()
+    manager = sound_fx.SoundFX(style="chiptune")
+    manager.init()
+    try:
+        assert manager.enabled is True
+        assert reserved == [1], "init must reserve exactly one mixer channel"
+        assert manager._music_channel is not None
+        assert manager.music_channel_busy is False
+
+        manager.play_track("title")
+        assert manager._playing is not None
+        assert manager._music_channel.get_busy(), "loop must play on channel 0"
+        assert manager.music_channel_busy is True
+
+        manager._stop_loop()
+        assert manager._playing is None
+        assert not manager._music_channel.get_busy()
+        assert manager.music_channel_busy is False
+    finally:
+        manager.stop_track()
+        pygame.mixer.quit()
+
+
+def test_rapid_style_and_mute_events_keep_mode_track(monkeypatch) -> None:
+    from src.render import sound_fx
+
+    samples = sound_fx.synth_track("chiptune", "title", 8000)[:2000]
+    monkeypatch.setattr(sound_fx, "synth_track", lambda *args, **kwargs: samples)
+
+    app = GameApp(master_seed=1987, headless=True, start_on_title=True)
+    app.sound.set_muted(False)
+    try:
+        for _ in range(60):
+            app.handle_event(
+                pygame.event.Event(pygame.KEYDOWN, key=pygame.K_t, unicode="t")
+            )
+            app.handle_event(
+                pygame.event.Event(pygame.KEYDOWN, key=pygame.K_s, unicode="s")
+            )
+
+        assert app.sound.muted is False
+        for mode, track in (
+            ("TITLE", "title"),
+            ("EXPLORE", "dungeon"),
+            ("RITUAL", "ritual"),
+            ("TITLE", "title"),
+        ):
+            app.mode = mode
+            app._sync_audio_track()
+            assert app.sound.current_track == track
+            assert app.sound.music_channel_busy is True, f"{mode} music never started"
+    finally:
+        app.sound.stop_track()
+        pygame.quit()
+
+
+def test_soundfx_mute_toggles_stop_loop_without_extra_loops(monkeypatch) -> None:
+    from src.render import sound_fx
+
+    samples = sound_fx.synth_track("chiptune", "title", 8000)[:2000]
+    monkeypatch.setattr(sound_fx, "synth_track", lambda *args, **kwargs: samples)
+
+    pygame.mixer.quit()
+    manager = sound_fx.SoundFX()
+    manager.init()
+    try:
+        manager.set_muted(False)
+        manager.play_track("title")
+        assert manager.music_channel_busy is True
+
+        manager.set_muted(True)
+        assert manager._playing is None
+        assert manager.music_channel_busy is False
+
+        for _ in range(10):
+            manager.set_muted(True)
+            assert manager.music_channel_busy is False
+            assert manager._playing is None
+
+        for _ in range(5):
+            manager.set_muted(False)
+            assert manager.music_channel_busy is True
+            manager.set_muted(True)
+            assert manager.music_channel_busy is False
+            assert manager._playing is None
+
+        assert manager.muted is True
+    finally:
+        manager.stop_track()
+        pygame.mixer.quit()
+
+
+def test_soundfx_unavailable_mixer_records_state_without_raising(monkeypatch) -> None:
+    from src.render import sound_fx
+
+    pygame.mixer.quit()
+    monkeypatch.setattr(pygame, "get_init", lambda: True)
+    monkeypatch.setattr(pygame.mixer, "get_init", lambda: None)
+
+    def no_audio(*args, **kwargs):
+        raise pygame.error("no audio device")
+
+    monkeypatch.setattr(pygame.mixer, "init", no_audio)
+
+    manager = sound_fx.SoundFX(style="chiptune")
+    manager.init()
+    assert manager.enabled is False
+    assert manager._music_channel is None
+    assert manager.music_channel_busy is False
+
+    manager.play_track("dungeon")
+    assert manager.current_track == "dungeon"
+    manager.cycle_style()
+    assert manager.style == "metal"
+
+    manager.set_muted(False)
+    manager.play_track("ritual")
+    manager.set_muted(True)
+    manager.play_track(None)
+    manager.play_sfx("spell_cast")
+    manager.stop_track()
+
+    assert manager.current_track is None
+    assert manager.music_channel_busy is False
+    pygame.mixer.quit()

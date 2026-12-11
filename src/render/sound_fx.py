@@ -1484,12 +1484,24 @@ class SoundFX:
         self._enabled = False
         self._current_track: str | None = None
         self._playing: pygame.mixer.Sound | None = None
+        self._music_channel: pygame.mixer.Channel | None = None
         self._sfx_sounds: dict[str, pygame.mixer.Sound] = {}
         self._track_sounds: dict[tuple[str, str], pygame.mixer.Sound] = {}
 
     @property
     def enabled(self) -> bool:
         return self._enabled
+
+    @property
+    def music_channel_busy(self) -> bool:
+        if not self._enabled or self._music_channel is None:
+            return False
+        if pygame.mixer.get_init() is None:
+            return False
+        try:
+            return bool(self._music_channel.get_busy())
+        except pygame.error:
+            return False
 
     @property
     def style(self) -> str:
@@ -1500,7 +1512,9 @@ class SoundFX:
         return self._current_track
 
     def init(self) -> None:
+        self._stop_loop()
         self._enabled = False
+        self._music_channel = None
         self._playing = None
         self._sfx_sounds = {}
         self._track_sounds = {}
@@ -1511,13 +1525,17 @@ class SoundFX:
                 if pygame.mixer.get_init() is not None:
                     pygame.mixer.quit()
                 pygame.mixer.init(frequency=SAMPLE_RATE, size=-16, channels=1, buffer=512)
+            pygame.mixer.set_reserved(1)
+            music_channel = pygame.mixer.Channel(0)
             sfx_sounds = {name: self._to_sound(synth_sfx(name)) for name in SFX_NAMES}
         except pygame.error:
             self._enabled = False
+            self._music_channel = None
             self._playing = None
             self._sfx_sounds = {}
             self._track_sounds = {}
             return
+        self._music_channel = music_channel
         self._sfx_sounds = sfx_sounds
         self._enabled = True
 
@@ -1526,9 +1544,12 @@ class SoundFX:
             raise ValueError(f"unknown style: {style!r}")
         if style == self._style:
             return
+        was_playing = self._playing is not None
+        if was_playing:
+            self._stop_loop()
         self._style = style
         self._track_sounds.clear()
-        if self._playing is not None:
+        if was_playing:
             self._start_current()
 
     def cycle_style(self) -> str:
@@ -1591,9 +1612,14 @@ class SoundFX:
         if not self._enabled or self.muted or self._current_track is None:
             return
         self._stop_loop()
+        if not self._enabled or pygame.mixer.get_init() is None:
+            return
+        channel = self._music_channel
+        if channel is None:
+            return
         try:
             sound = self._track_sound(self._current_track)
-            sound.play(loops=-1)
+            channel.play(sound, loops=-1)
         except pygame.error:
             self._enabled = False
             self._playing = None
@@ -1601,13 +1627,16 @@ class SoundFX:
         self._playing = sound
 
     def _stop_loop(self) -> None:
-        sound = self._playing
         self._playing = None
-        if sound is not None:
-            try:
-                sound.stop()
-            except pygame.error:
-                self._enabled = False
+        channel = self._music_channel
+        if channel is None or not self._enabled:
+            return
+        if pygame.mixer.get_init() is None:
+            return
+        try:
+            channel.stop()
+        except pygame.error:
+            self._enabled = False
 
     def _track_sound(self, name: str) -> pygame.mixer.Sound:
         key = (self._style, name)

@@ -3,10 +3,14 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from src.core.data_loader import load_levels
 from src.core.dungeon_gen import generate_dungeon_level
 from src.core.energy_system import EnergyLoadoutState
 from src.core.save_system import (
+    SAVE_SCHEMA_VERSION,
+    SaveGameError,
     load_game_from_file,
     restore_run_state,
     save_game_to_file,
@@ -81,7 +85,7 @@ def test_save_round_trips_ritual_mode(tmp_path: Path, spells_db: dict) -> None:
         for cfg in level_configs
     }
     loadout = EnergyLoadoutState(spells_db=spells_db)
-    player = PlayerSimState(room_coord=(0, 0), x=100.0, y=100.0)
+    player = PlayerSimState(room_coord=levels[0].spawn_coord, x=100.0, y=100.0)
 
     save_path = tmp_path / "easy.json"
     save_game_to_file(save_path, 7, 0, levels, player, loadout, RITUAL_MODE_EASY)
@@ -107,7 +111,7 @@ def test_restore_missing_or_unknown_ritual_mode_falls_back_to_normal(
         for cfg in level_configs
     }
     loadout = EnergyLoadoutState(spells_db=spells_db)
-    player = PlayerSimState(room_coord=(0, 0), x=10.0, y=10.0)
+    player = PlayerSimState(room_coord=levels[0].spawn_coord, x=10.0, y=10.0)
     payload = serialize_run_state(3, 0, levels, player, loadout, RITUAL_MODE_EASY)
 
     del payload["ritual_mode"]
@@ -117,3 +121,78 @@ def test_restore_missing_or_unknown_ritual_mode_falls_back_to_normal(
     payload["ritual_mode"] = "legendary"
     *_, mode = restore_run_state(payload, spells_db, level_configs)
     assert mode == RITUAL_MODE_NORMAL
+
+
+def _valid_save_payload(spells_db: dict) -> dict:
+    level_configs = load_levels()
+    levels = {
+        cfg["level_index"]: generate_dungeon_level(
+            level_index=cfg["level_index"],
+            master_seed=11,
+            grid_w=cfg["grid_w"],
+            grid_h=cfg["grid_h"],
+        )
+        for cfg in level_configs
+    }
+    loadout = EnergyLoadoutState(spells_db=spells_db)
+    player = PlayerSimState(room_coord=levels[0].spawn_coord, x=100.0, y=100.0)
+    return serialize_run_state(11, 0, levels, player, loadout)
+
+
+def _write_save(path: Path, payload) -> None:
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda p: p.pop("schema_version"),
+        lambda p: p.__setitem__("schema_version", SAVE_SCHEMA_VERSION + 1),
+        lambda p: p.pop("player"),
+        lambda p: p.pop("loadout"),
+        lambda p: p.pop("levels"),
+        lambda p: p["player"].pop("room_coord"),
+        lambda p: p["player"].pop("runes"),
+        lambda p: p["loadout"].pop("equipped"),
+        lambda p: p.__setitem__("current_level_idx", 9999),
+        lambda p: p["player"].__setitem__("room_coord", [9999, 9999]),
+        lambda p: p["player"].__setitem__("room_coord", [0]),
+        lambda p: p["player"].__setitem__("x", "not-a-number"),
+    ],
+)
+def test_load_rejects_invalid_saves_with_save_game_error(
+    tmp_path: Path, spells_db: dict, mutate
+) -> None:
+    payload = _valid_save_payload(spells_db)
+    mutate(payload)
+    save_path = tmp_path / "bad.json"
+    _write_save(save_path, payload)
+
+    with pytest.raises(SaveGameError):
+        load_game_from_file(save_path, spells_db, load_levels())
+
+
+def test_load_missing_file_raises_save_game_error(tmp_path: Path, spells_db: dict) -> None:
+    with pytest.raises(SaveGameError):
+        load_game_from_file(tmp_path / "missing.json", spells_db, load_levels())
+
+
+def test_load_empty_file_raises_save_game_error(tmp_path: Path, spells_db: dict) -> None:
+    save_path = tmp_path / "empty.json"
+    save_path.write_text("", encoding="utf-8")
+    with pytest.raises(SaveGameError):
+        load_game_from_file(save_path, spells_db, load_levels())
+
+
+def test_load_malformed_json_raises_save_game_error(tmp_path: Path, spells_db: dict) -> None:
+    save_path = tmp_path / "malformed.json"
+    save_path.write_text("{not valid json", encoding="utf-8")
+    with pytest.raises(SaveGameError):
+        load_game_from_file(save_path, spells_db, load_levels())
+
+
+def test_load_non_object_json_raises_save_game_error(tmp_path: Path, spells_db: dict) -> None:
+    save_path = tmp_path / "list.json"
+    save_path.write_text("[1, 2, 3]", encoding="utf-8")
+    with pytest.raises(SaveGameError):
+        load_game_from_file(save_path, spells_db, load_levels())
