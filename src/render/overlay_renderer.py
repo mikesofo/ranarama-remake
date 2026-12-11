@@ -6,7 +6,11 @@ import pygame
 
 from src.core.dungeon_gen import DungeonLevel
 from src.core.energy_system import EnergyLoadoutState, SpellCategory
-from src.render.sprite_factory import RITUAL_BEAM_RECT
+from src.render.sprite_factory import (
+    RITUAL_BEAM_RECT,
+    RITUAL_NICHE_XS,
+    ritual_niche_cy,
+)
 from src.systems.combat_sim import PlayerSimState
 from src.systems.glyph_system import can_craft_spell
 from src.systems.ritual_combat import TARGET_WORD, RitualSession
@@ -108,11 +112,14 @@ class OverlayRenderer:
         orb = sprites.build_clash_orb(progress, frame)
         surface.blit(orb, orb.get_rect(center=clash))
 
-        for bx in (60, 580):
+        for i, bx in enumerate(RITUAL_NICHE_XS):
+            niche_cy = ritual_niche_cy(bx)
             halo = sprites.build_glow_halo(18)
-            surface.blit(halo, halo.get_rect(center=(bx, 236)))
-            brazier = sprites.build_ritual_brazier((ticks // 5 + bx) % 3)
-            surface.blit(brazier, brazier.get_rect(midbottom=(bx, 252)))
+            surface.blit(halo, halo.get_rect(center=(bx, niche_cy - 12)))
+            brazier = sprites.build_ritual_brazier((ticks // 5 + i) % 3)
+            surface.blit(
+                brazier, brazier.get_rect(midbottom=(bx, niche_cy + 23))
+            )
 
         header = sprites.build_ritual_header(560, 30)
         surface.blit(header, (40, 4))

@@ -14,7 +14,7 @@ src/render/__init__.py
 src/render/game_app.py
 src/render/hud_renderer.py
 src/render/overlay_renderer.py
-src/render/sound_synth.py
+src/render/sound_fx.py
 src/render/sprite_factory.py
 src/systems/__init__.py
 src/systems/combat_sim.py

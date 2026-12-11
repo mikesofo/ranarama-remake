@@ -4,7 +4,17 @@ import hashlib
 
 import pygame
 
-from src.render.sprite_factory import SpriteFactory
+from src.render.sprite_factory import (
+    _WARLOCK_GRIDS,
+    _WARLOCK_ORB_CENTER,
+    LIGHT_WARM,
+    LIGHT_WARM_PLAYER,
+    MERVYN_LIGHT_RAISE_PX,
+    PLAYER_LIGHT_DIM,
+    WARLOCK_ROBE_HIGHLIGHT_MIX,
+    SpriteFactory,
+    lowest_opaque_row,
+)
 
 pygame.init()
 
@@ -274,12 +284,133 @@ def test_hit_flash_frames_are_brighter() -> None:
         assert lum(hit[0]) > lum(normal[0]), f"{archetype} hit flash should brighten"
 
 
-def test_warlock_has_four_frames_and_tier_colours() -> None:
-    sf = SpriteFactory(scale=2)
+def test_warlock_grids_are_24x24_hooded_sorcerer() -> None:
+    assert len(_WARLOCK_GRIDS) == 4
+    for grid in _WARLOCK_GRIDS:
+        assert len(grid) == 24
+        assert all(len(row) == 24 for row in grid)
+        # Blank top/bottom rows and side margins keep hover/outline from clipping.
+        assert set(grid[0]) == {"."}
+        assert set(grid[23]) == {"."}
+        assert all(row[0] == "." and row[23] == "." for row in grid)
+        flat = "".join(grid)
+        # Pointed cowl with K outline and P/p fold shading.
+        assert grid[1].count("K") >= 1
+        assert {"P", "p", "K"} <= set(flat)
+        # Recessed shadowed face.
+        face = "".join(grid[5:8])
+        assert "D" in face and "K" in face
+        # Two bright eyes (C/Y) with a W glint beneath them.
+        assert grid[6][11] in ("C", "Y")
+        assert grid[6][13] in ("C", "Y")
+        assert grid[7][11] == "W" and grid[7][13] == "W"
+        # Staff shaft (M/D) rising to a W-cored crystal orb at the anchor.
+        ox, oy = _WARLOCK_ORB_CENTER
+        assert grid[oy][ox] == "W"
+        assert any(grid[y][ox] in ("M", "D") for y in range(oy + 1, 21))
+
+
+def test_warlock_frames_are_distinct_tiered_and_sized() -> None:
+    sf = SpriteFactory(scale=1)
     frames = sf.get_warlock_frames(1)
     assert len(frames) == 4
     assert len({_hash(f) for f in frames}) == 4
-    assert _hash(sf.get_warlock_frames(1)[0]) != _hash(sf.get_warlock_frames(2)[0])
+    assert all(f.get_size() == (26, 26) for f in frames)
+    assert _hash(frames[0]) != _hash(SpriteFactory(scale=1).get_warlock_frames(2)[0])
+    # Deterministic across fresh factories.
+    assert _hash(SpriteFactory(scale=1).get_warlock_frames(1)[0]) == _hash(frames[0])
+
+
+def test_warlock_frames_carry_palette_eyes_and_pulsing_orb() -> None:
+    sf = SpriteFactory(scale=1)
+    frames = sf.get_warlock_frames(1)
+    primary = (176, 72, 232, 255)
+    secondary = (104, 36, 148, 255)
+    bright = {(72, 232, 232), (248, 216, 56), (244, 244, 248)}
+    cx, cy = _WARLOCK_ORB_CENTER
+    orb_hashes = set()
+    for frame in frames:
+        colours = {
+            tuple(frame.get_at((x, y)))
+            for y in range(frame.get_height())
+            for x in range(frame.get_width())
+        }
+        assert primary in colours, "frame missing tier primary"
+        assert secondary in colours, "frame missing tier secondary"
+        upper_bright = sum(
+            1
+            for y in range(frame.get_height() // 2)
+            for x in range(frame.get_width())
+            if tuple(frame.get_at((x, y))[:3]) in bright and frame.get_at((x, y)).a > 0
+        )
+        assert upper_bright >= 2, "frame needs >=2 bright eye pixels in upper half"
+        # Finished surface carries a 1px outline border, so shift by one.
+        assert sum(frame.get_at((cx + 1, cy + 1))[:3]) > 300, "orb not visible at anchor"
+        crop = pygame.Surface((9, 9), flags=pygame.SRCALPHA)
+        crop.blit(frame, (0, 0), pygame.Rect(cx + 1 - 4, cy + 1 - 4, 9, 9))
+        orb_hashes.add(_hash(crop))
+    assert len(orb_hashes) == 4, "orb pulse should differ across frames"
+
+
+def test_warlock_robe_gains_a_tier_highlight_colour() -> None:
+    assert WARLOCK_ROBE_HIGHLIGHT_MIX == 0.35
+    robe_colors = [
+        (176, 72, 232, 255),
+        (56, 144, 248, 255),
+        (224, 48, 64, 255),
+        (64, 216, 96, 255),
+        (248, 200, 48, 255),
+    ]
+    sf = SpriteFactory(scale=1)
+    for tier in range(1, 6):
+        primary = robe_colors[tier - 1]
+        highlight = tuple(
+            round(c + (255 - c) * WARLOCK_ROBE_HIGHLIGHT_MIX) for c in primary[:3]
+        ) + (primary[3],)
+        for frame in sf.get_warlock_frames(tier):
+            colours = [
+                tuple(frame.get_at((x, y)))
+                for y in range(frame.get_height())
+                for x in range(frame.get_width())
+            ]
+            assert primary in colours, f"tier {tier}: primary robe colour gone"
+            lit = sum(1 for c in colours if c == highlight)
+            assert lit >= 6, f"tier {tier}: only {lit} highlight pixels"
+
+
+def test_warlock_orb_has_a_hot_core_and_outgrows_the_old_burst() -> None:
+    sf = SpriteFactory(scale=1)
+    cx, cy = _WARLOCK_ORB_CENTER
+    anchor = (cx + 1, cy + 1)  # finished surface adds a 1px outline
+    top_rows: list[int] = []
+    for frame in sf.get_warlock_frames(1):
+        core = frame.get_at(anchor)
+        assert core.a > 200 and min(core[:3]) > 200, "no near-white crystal core at anchor"
+        top_rows.append(
+            min(
+                y
+                for y in range(frame.get_height())
+                for x in range(cx - 4, cx + 5)
+                if frame.get_at((x, y)).a > 0
+            )
+        )
+    # The old 7-11px burst stopped at row 1; the hotter crystal reaches the top.
+    assert min(top_rows) == 0, "crystal glow did not grow past the old 11px burst"
+
+
+def test_warlock_ritual_combatant_and_mervyn_still_build() -> None:
+    sf = SpriteFactory(scale=2)
+    for idx in range(4):
+        surf = sf.build_ritual_combatant("warlock", 1, "W", idx)
+        assert surf.get_size() == (90, 96)
+        assert any(
+            surf.get_at((x, y)).a > 0 for x in range(0, 90, 6) for y in range(0, 96, 6)
+        )
+    mervyn = sf.build_ritual_combatant("mervyn", 1, "E", 0)
+    assert mervyn.get_size() == (90, 96)
+    assert any(
+        mervyn.get_at((x, y)).a > 0 for x in range(0, 90, 6) for y in range(0, 96, 6)
+    )
 
 
 def test_wall_shadow_strip_fades_downward() -> None:
@@ -291,8 +422,86 @@ def test_wall_shadow_strip_fades_downward() -> None:
     top_alpha = strip.get_at((10, 0)).a
     bottom_alpha = strip.get_at((10, 3)).a
     assert top_alpha > bottom_alpha, "shadow should fade from wall side to floor"
-    assert top_alpha > 0
+    assert 80 <= top_alpha <= 90, "wall shadow peak alpha should be about 85"
+    assert bottom_alpha == 0, "wall shadow should fade fully to zero"
     assert strip.get_size() == sf.build_wall_shadow_strip(64).get_size()
+
+
+def test_mervyn_dungeon_frames_are_scaled_and_cached() -> None:
+    sf = SpriteFactory(scale=2)
+    frames = sf.get_mervyn_dungeon_frames()
+    assert len(frames) == 4
+    player = sf.get_player_frames()
+    expected = round(player[0].get_width() * 0.82)
+    assert all(frame.get_size() == (expected, expected) for frame in frames)
+    assert expected == 41
+    again = sf.get_mervyn_dungeon_frames()
+    assert [id(frame) for frame in frames] == [id(frame) for frame in again]
+    assert _hash(frames[0]) != _hash(frames[1]), "scaled frames must stay distinct"
+    assert len(sf.get_mervyn_dungeon_frames(facing="E")) == 4
+
+
+def _scan_lowest_opaque_row(surf: pygame.Surface) -> int:
+    w, h = surf.get_size()
+    for y in range(h - 1, -1, -1):
+        for x in range(w):
+            if surf.get_at((x, y)).a > 0:
+                return y
+    return -1
+
+
+def test_lowest_opaque_row_matches_drawn_feet_rows() -> None:
+    # AC1: every default Mervyn dungeon frame reports its true bottom opaque row.
+    sf = SpriteFactory(scale=2)
+    frames = sf.get_mervyn_dungeon_frames()
+    h = frames[0].get_height()
+    rows = [lowest_opaque_row(frame) for frame in frames]
+    assert all(0 <= row < h for row in rows)
+    for frame, row in zip(frames, rows):
+        assert any(frame.get_at((x, row)).a > 0 for x in range(frame.get_width()))
+        for y in range(row + 1, h):
+            assert all(frame.get_at((x, y)).a == 0 for x in range(frame.get_width()))
+    assert any(row < h - 1 for row in rows), "feet must not reach the surface bottom"
+
+    # AC2: helper agrees with an independent scan over facings and variants.
+    for facing in ("N", "S", "E", "W", "NE", "NW", "SE", "SW"):
+        for moving in (False, True):
+            for attacking in (False, True):
+                variant = sf.get_mervyn_dungeon_frames(
+                    facing=facing, moving=moving, attacking=attacking
+                )
+                for frame in variant:
+                    assert lowest_opaque_row(frame) == _scan_lowest_opaque_row(frame)
+
+    # Two variants spot-checked fully independently of the helper.
+    for facing, moving in (("E", False), ("SW", True)):
+        frame = sf.get_mervyn_dungeon_frames(facing=facing, moving=moving)[2]
+        assert lowest_opaque_row(frame) == _scan_lowest_opaque_row(frame)
+
+
+def test_lowest_opaque_row_empty_deterministic_and_non_mutating() -> None:
+    # AC3: a fully transparent surface has no opaque row.
+    blank = pygame.Surface((6, 5), pygame.SRCALPHA)
+    assert lowest_opaque_row(blank) == -1
+
+    surf = pygame.Surface((4, 4), pygame.SRCALPHA)
+    surf.set_at((1, 2), (255, 0, 0, 255))
+    before = _hash(surf)
+    first = lowest_opaque_row(surf)
+    assert lowest_opaque_row(surf) == first
+    assert _hash(surf) == before, "helper must not mutate the surface pixels"
+
+    # Deterministic across independently constructed factories.
+    frame_a = SpriteFactory(scale=2).get_mervyn_dungeon_frames()[0]
+    frame_b = SpriteFactory(scale=2).get_mervyn_dungeon_frames()[0]
+    assert lowest_opaque_row(frame_a) == lowest_opaque_row(frame_b)
+
+
+def test_mervyn_light_raise_constant_is_int_in_range() -> None:
+    # AC4: shared light-raise constant is a sane int.
+    assert isinstance(MERVYN_LIGHT_RAISE_PX, int)
+    assert 10 <= MERVYN_LIGHT_RAISE_PX <= 12
+
 
 
 def test_new_wall_and_floor_props_build_and_are_deterministic() -> None:
@@ -330,6 +539,35 @@ def test_ground_shadow_is_alpha_ellipse() -> None:
     assert shadow.get_at((10, 4)).a > 0
     assert shadow.get_at((0, 0)).a == 0
     assert _hash(shadow) == _hash(SpriteFactory(scale=2).build_ground_shadow(20, 8))
+
+
+def test_contact_shadow_is_dark_tight_ellipse() -> None:
+    sf = SpriteFactory(scale=2)
+    shadow = sf.build_contact_shadow(24)
+    assert shadow.get_flags() & pygame.SRCALPHA
+    assert shadow.get_size() == (24, 12)
+    assert shadow.get_at((12, 6)).a >= 140
+    assert shadow.get_at((0, 0)).a == 0
+    rect = shadow.get_bounding_rect()
+    assert rect.width == shadow.get_width()
+    assert rect.height == shadow.get_height()
+    assert shadow.get_at((rect.left + rect.width // 2, rect.top)).a > 0
+    assert shadow.get_at((rect.left + rect.width // 2, rect.bottom - 1)).a > 0
+    assert _hash(shadow) == _hash(SpriteFactory(scale=2).build_contact_shadow(24))
+
+
+def test_cast_shadow_is_soft_and_fades_at_long_ends() -> None:
+    sf = SpriteFactory(scale=2)
+    shadow = sf.build_cast_shadow(28, 10)
+    assert shadow.get_flags() & pygame.SRCALPHA
+    assert shadow.get_size() == (28, 10)
+    assert 28 > 2 * 10
+    rows = [shadow.get_at((x, y)).a for x in range(28) for y in range(10)]
+    assert max(rows) <= 90
+    assert shadow.get_at((0, 5)).a == 0
+    assert shadow.get_at((27, 5)).a == 0
+    assert shadow.get_at((14, 5)).a > 0
+    assert _hash(shadow) == _hash(SpriteFactory(scale=2).build_cast_shadow(28, 10))
 
 
 def test_ritual_builders_are_alpha_deterministic_and_stable() -> None:
@@ -473,6 +711,21 @@ def test_light_pool_is_radial_and_additive_ready() -> None:
     assert _hash(pool) != _hash(sf.build_light_pool(24, intensity=120))
 
 
+def test_player_light_is_dimmed_without_changing_alpha() -> None:
+    assert all(p < w for p, w in zip(LIGHT_WARM_PLAYER, LIGHT_WARM))
+    warm_sum = sum(LIGHT_WARM)
+    player_sum = sum(LIGHT_WARM_PLAYER)
+    assert abs(player_sum / warm_sum - PLAYER_LIGHT_DIM) <= 0.03
+
+    sf = SpriteFactory(scale=2)
+    warm_pool = sf.build_light_pool(24, LIGHT_WARM)
+    player_pool = sf.build_light_pool(24, LIGHT_WARM_PLAYER)
+    warm_centre = warm_pool.get_at((24, 24))
+    player_centre = player_pool.get_at((24, 24))
+    assert abs(sum(player_centre[:3]) / sum(warm_centre[:3]) - PLAYER_LIGHT_DIM) <= 0.03
+    assert player_centre.a == warm_centre.a, "peak alpha must be unchanged"
+
+
 def test_decor_props_are_outlined_and_deterministic() -> None:
     sf = SpriteFactory(scale=2)
     builders = {
@@ -509,13 +762,21 @@ def test_ritual_geometry_is_anchored_connected_and_monotonic() -> None:
     import itertools
 
     from src.render.sprite_factory import (
+        RITUAL_BEAM_RECT,
         RITUAL_CLASH_BASE,
         RITUAL_MERVYN_HAND,
         RITUAL_WARLOCK_STAFF,
     )
 
+    assert RITUAL_MERVYN_HAND == (182, 196)
+    assert RITUAL_WARLOCK_STAFF == (456, 196)
+    assert RITUAL_CLASH_BASE == (320, 196)
+
     sf = SpriteFactory(scale=2)
     assert sf.ritual_clash_point(0.0) == RITUAL_CLASH_BASE
+    assert sf.ritual_clash_point(0.0) == RITUAL_CLASH_BASE == (320, 196)
+    for p in (0.0, 0.5, 1.0):
+        assert RITUAL_BEAM_RECT.collidepoint(sf.ritual_clash_point(p))
     xs = [sf.ritual_clash_point(p)[0] for p in (0.0, 0.25, 0.5, 0.75, 1.0)]
     assert xs == sorted(xs), "clash x must be non-decreasing with progress"
     assert sf.ritual_clash_point(1.0)[0] > sf.ritual_clash_point(0.0)[0]
@@ -531,24 +792,49 @@ def test_ritual_geometry_is_anchored_connected_and_monotonic() -> None:
                 assert abs(x1 - x0) <= 24 and abs(y1 - y0) <= 24
 
 
-def test_ritual_combatants_are_large_and_cast_toward_clash() -> None:
+def test_ritual_combatants_cast_from_chest_anchors() -> None:
+    from src.render.sprite_factory import RITUAL_MERVYN_HAND, RITUAL_WARLOCK_STAFF
+
+    # The overlay blits each 90x96 surface at these midbottom positions, so the
+    # local casting anchors follow from the absolute constants plus the top-lefts.
+    surf_size = (90, 96)
+    midbottom = {"mervyn": (150, 244), "warlock": (490, 244)}
+    topleft = {
+        kind: (mx - surf_size[0] // 2, my - surf_size[1])
+        for kind, (mx, my) in midbottom.items()
+    }
+    mervyn_hand = (
+        RITUAL_MERVYN_HAND[0] - topleft["mervyn"][0],
+        RITUAL_MERVYN_HAND[1] - topleft["mervyn"][1],
+    )
+    warlock_staff = (
+        RITUAL_WARLOCK_STAFF[0] - topleft["warlock"][0],
+        RITUAL_WARLOCK_STAFF[1] - topleft["warlock"][1],
+    )
+    assert mervyn_hand == (77, 48)
+    assert warlock_staff == (11, 48)
+
     sf = SpriteFactory(scale=2)
     for kind in ("mervyn", "warlock"):
-        frames = [sf.build_ritual_combatant(kind, 3, "E" if kind == "mervyn" else "W", f)
-                  for f in range(4)]
+        facing = "E" if kind == "mervyn" else "W"
+        frames = [sf.build_ritual_combatant(kind, 3, facing, f) for f in range(4)]
         for surf in frames:
-            assert surf.get_width() >= 72 and surf.get_height() >= 72
+            assert surf.get_size() == surf_size
             assert surf.get_flags() & pygame.SRCALPHA
         assert len({_hash(s) for s in frames}) >= 2, f"{kind} frames should differ"
         assert _hash(frames[0]) == _hash(
-            sf.build_ritual_combatant(kind, 3, "E" if kind == "mervyn" else "W", 0)
+            sf.build_ritual_combatant(kind, 3, facing, 0)
         )
+
     mervyn = sf.build_ritual_combatant("mervyn", 3, "E", 0)
-    hand = mervyn.get_at((83, 2))
-    assert sum(hand[:3]) > 400, "mervyn's outstretched hand should sit at the anchor"
+    assert sum(mervyn.get_at(mervyn_hand)[:3]) > 400, "mervyn hand glow off-anchor"
     warlock = sf.build_ritual_combatant("warlock", 3, "W", 0)
-    staff = warlock.get_at((7, 4))
-    assert sum(staff[:3]) > 300, "warlock staff tip should glow near the anchor"
+    assert sum(warlock.get_at(warlock_staff)[:3]) > 300, "warlock staff glow off-anchor"
+
+    # The old diagonal stick-line endpoints must be fully transparent now.
+    for surf in (mervyn, warlock):
+        for pt in ((7, 4), (83, 2)):
+            assert surf.get_at(pt).a == 0, f"stale stick-line pixel at {pt}"
 
 
 def test_ritual_beam_has_opposed_layers() -> None:
@@ -578,6 +864,7 @@ def test_alcoves_glass_and_brazier_frames() -> None:
     a0 = sf.build_alcove(92, 120, 0)
     a2 = sf.build_alcove(92, 120, 2)
     assert a0.get_flags() & pygame.SRCALPHA
+    assert a0.get_size() == (92, 120)
     assert _hash(a0) == _hash(SpriteFactory(scale=2).build_alcove(92, 120, 0))
     assert _hash(a0) != _hash(a2)
 
@@ -585,6 +872,78 @@ def test_alcoves_glass_and_brazier_frames() -> None:
         return p.a > 0 and (max(p[:3]) - min(p[:3])) > 90
 
     assert _has_color(a0, colourful), "alcove glass should not be flat black"
+
+    # Arch-clipped: square corners outside the pointed arch stay transparent so
+    # the chamber brickwork can show through instead of rainbow panel bars.
+    w, h = a0.get_size()
+    for pt in ((0, 0), (w - 1, 0), (0, 2), (w - 1, 2)):
+        assert a0.get_at(pt).a == 0, f"corner {pt} must be transparent outside arch"
+
+    # Midnight-indigo interior: blue dominates red and it stays dark.
+    def indigo(p):
+        return p.a == 255 and p.b > p.r and max(p[:3]) < 80
+
+    assert _has_color(a0, indigo), "glass must be a dark indigo starfield"
+
+    # Vertical gradient: lower glass is brighter than upper glass.
+    def region_luminance(top: bool) -> float:
+        ys = range(12, 58) if top else range(74, 118)
+        total = 0
+        count = 0
+        for y in ys:
+            for x in range(14, 78):
+                p = a0.get_at((x, y))
+                if indigo(p):
+                    total += sum(p[:3])
+                    count += 1
+        return total / max(1, count)
+
+    assert region_luminance(False) > region_luminance(True), "glass needs a vertical gradient"
+
+    # Silver/gold star sparks per phase, with a phase-dependent bright count.
+    bright_silver = (244, 246, 255)
+    bright_gold = (250, 226, 140)
+    dim_silver = (208, 214, 228)
+    dim_gold = (212, 172, 64)
+
+    def bright_stars(surf: pygame.Surface) -> int:
+        return sum(
+            1
+            for y in range(surf.get_height())
+            for x in range(surf.get_width())
+            if tuple(surf.get_at((x, y))[:3]) in (bright_silver, bright_gold)
+            and surf.get_at((x, y)).a == 255
+        )
+
+    def has_spark(surf: pygame.Surface) -> bool:
+        return _has_color(
+            surf,
+            lambda p: p.a > 0 and tuple(p[:3]) in (bright_gold, dim_gold)
+            or p.a > 0 and tuple(p[:3]) in (bright_silver, dim_silver),
+        )
+
+    assert has_spark(a0), "each phase needs at least one silver/gold spark"
+    assert has_spark(a2), "each phase needs at least one silver/gold spark"
+    assert bright_stars(a0) != bright_stars(a2), "phase must change bright-star count"
+
+    # Grey ashlar stone at the arch crown.
+    crown = a0.get_at((w // 2, 3))
+    assert crown.a == 255, "arch crown should be stone"
+    assert max(crown[:3]) - min(crown[:3]) < 45 and sum(crown[:3]) > 120, (
+        f"crown should be grey stone, got {crown}"
+    )
+
+    # Vertical stone mullion pixels inside the glass.
+    border = max(3, w // 9)
+    span_x = w - 1 - 2 * border
+    mullion_x = border + span_x // 3
+    grey = [
+        1
+        for y in range(border, h - border)
+        if max(a0.get_at((mullion_x, y))[:3]) - min(a0.get_at((mullion_x, y))[:3]) < 40
+        and sum(a0.get_at((mullion_x, y))[:3]) > 120
+    ]
+    assert len(grey) >= 4, "alcove needs vertical stone mullion pixels"
 
     braz = {_hash(sf.build_ritual_brazier(f)) for f in range(3)}
     assert len(braz) >= 3, "ritual brazier needs >=3 distinct frames"
@@ -637,6 +996,9 @@ def test_upgraded_render_contracts_consolidated() -> None:
     )
 
     sf = SpriteFactory(scale=2)
+    assert RITUAL_MERVYN_HAND == (182, 196)
+    assert RITUAL_WARLOCK_STAFF == (456, 196)
+    assert RITUAL_BEAM_RECT == pygame.Rect(40, 136, 560, 128)
     assert RITUAL_BEAM_RECT.size == (560, 128)
     assert set(LIGHT_POOL_RADII) >= {"player", "sconce", "brazier", "glyph", "projectile"}
     assert sf.build_light_pool(16).get_flags() & pygame.SRCALPHA
@@ -647,3 +1009,81 @@ def test_upgraded_render_contracts_consolidated() -> None:
     assert sf.build_runestone("A", False, False, False, 0).get_size() == (36, 42)
     assert sf.build_ritual_header(560, 30).get_size() == (560, 30)
     assert sf.build_mana_bar(0.5, 0).get_size() == (320, 16)
+
+
+def test_ritual_render_contracts_published_for_later_cards() -> None:
+    from src.render.sprite_factory import (
+        LIGHT_POOL_RADII,
+        LIGHT_WARM_ENEMY,
+        MERVYN_DUNGEON_SCALE,
+        RITUAL_NICHE_CY,
+        RITUAL_NICHE_INNER_CY,
+        RITUAL_NICHE_INNER_XS,
+        ritual_niche_cy,
+    )
+
+    assert RITUAL_NICHE_INNER_XS == (224, 416)
+    assert RITUAL_NICHE_INNER_CY == 132
+    assert RITUAL_NICHE_INNER_CY < RITUAL_NICHE_CY
+    assert LIGHT_WARM_ENEMY == (89, 59, 25)
+    assert LIGHT_POOL_RADII["enemy"] == 13
+    assert sum(LIGHT_WARM_ENEMY) <= 0.4 * sum(LIGHT_WARM)
+    assert LIGHT_POOL_RADII["player"] == 36
+    assert MERVYN_DUNGEON_SCALE == 0.82
+    for x in (96, 224, 416, 544):
+        expected = RITUAL_NICHE_INNER_CY if x in RITUAL_NICHE_INNER_XS else RITUAL_NICHE_CY
+        assert ritual_niche_cy(x) == expected
+
+
+def test_chamber_backdrop_raises_inner_brazier_niches() -> None:
+    from src.render.sprite_factory import (
+        RITUAL_NICHE_CY,
+        RITUAL_NICHE_INNER_CY,
+        RITUAL_NICHE_XS,
+        ritual_niche_cy,
+    )
+
+    sf = SpriteFactory(scale=2)
+    backdrop = sf.build_chamber_backdrop(640, 360)
+    ember = (232, 96, 32)
+    seen: set[int] = set()
+    for bx in RITUAL_NICHE_XS:
+        cy = ritual_niche_cy(bx)
+        # The ember bed is drawn at the niche bottom minus 9px (= cy + 19).
+        assert tuple(backdrop.get_at((bx, cy + 19))[:3]) == ember, (
+            f"niche at {bx} not drawn at cy {cy}"
+        )
+        seen.add(cy)
+    assert seen == {RITUAL_NICHE_INNER_CY, RITUAL_NICHE_CY}
+
+
+def test_warlock_combatant_is_flipped_with_real_orb_on_anchor() -> None:
+    sf = SpriteFactory(scale=2)
+    old_staff_colors = {(92, 70, 44), (150, 114, 72)}
+    seen_hashes: set[str] = set()
+    for frame in range(4):
+        surf = sf.build_ritual_combatant("warlock", 3, "W", frame)
+        assert surf.get_size() == (90, 96)
+        seen_hashes.add(_hash(surf))
+
+        bright = [
+            (x, y)
+            for x in range(9, 14)
+            for y in range(46, 51)
+            if surf.get_at((x, y)).a > 0 and sum(surf.get_at((x, y))[:3]) > 400
+        ]
+        assert bright, f"frame {frame}: no bright orb pixel near the (11,48) anchor"
+
+        for x in range(90):
+            for y in range(96):
+                px = surf.get_at((x, y))
+                assert (px.r, px.g, px.b) not in old_staff_colors, (
+                    f"procedural staff colour leaked at ({x},{y})"
+                )
+
+        # The unflipped mirror used to hold a near-white orb at ~(66,42).
+        mirror = surf.get_at((66, 42))
+        assert not (mirror.r > 230 and mirror.g > 230 and mirror.b > 230), (
+            "near-white orb still at the unflipped mirror"
+        )
+    assert len(seen_hashes) == 4, "four Warlock combatant frames must stay distinct"

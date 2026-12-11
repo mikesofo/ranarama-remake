@@ -531,6 +531,11 @@ def test_additive_lighting_brightens_and_empty_is_noop() -> None:
 
 def test_collect_light_sources_has_expected_categories() -> None:
     from src.render.game_app import GameApp
+    from src.render.sprite_factory import (
+        LIGHT_WARM,
+        LIGHT_WARM_PLAYER,
+        MERVYN_LIGHT_RAISE_PX,
+    )
 
     app = GameApp(master_seed=1987, headless=True)
     room = app.current_level.rooms[app.player.room_coord]
@@ -538,11 +543,109 @@ def test_collect_light_sources_has_expected_categories() -> None:
     room.decorations.append(("brazier", 120, 140))
 
     sources = app._collect_light_sources(room)
-    assert (int(app.player.x), int(app.player.y), 36, (255, 168, 72)) in sources
+    assert (
+        int(app.player.x),
+        int(app.player.y) - MERVYN_LIGHT_RAISE_PX,
+        36,
+        LIGHT_WARM_PLAYER,
+    ) in sources
+    assert (100, 100, 22, LIGHT_WARM) in sources, "sconce must keep warm colour/radius"
+    brazier_y = int(140 + TILE / 2 - 3) - 18
+    assert (120, brazier_y, 30, LIGHT_WARM) in sources, "brazier must keep warm colour/radius"
+    assert all(len(s) == 4 and len(s[3]) == 3 for s in sources)
     radii = {s[2] for s in sources}
     assert 22 in radii, "sconce light source missing"
     assert 30 in radii, "brazier light source missing"
     assert sources == app._collect_light_sources(room), "light sources must be deterministic"
+    pygame.quit()
+
+
+def test_enemy_light_uses_small_dim_pool() -> None:
+    from src.core.dungeon_gen import Minion, Warlock
+    from src.render.game_app import GameApp
+    from src.render.sprite_factory import (
+        LIGHT_POOL_RADII,
+        LIGHT_WARM_ENEMY,
+        LIGHT_WARM_PLAYER,
+        MERVYN_LIGHT_RAISE_PX,
+    )
+
+    app = GameApp(master_seed=1987, headless=True)
+    room = app.current_level.rooms[app.player.room_coord]
+    room.warlock = Warlock(
+        warlock_id=1,
+        name="Warlock Tier 1",
+        tier=1,
+        x=140.0,
+        y=150.0,
+        scramble_swaps=2,
+        ritual_duration=16.0,
+    )
+    room.minions.append(
+        Minion(
+            minion_id=99,
+            archetype="blade",
+            x=160.0,
+            y=150.0,
+            vx=0.0,
+            vy=0.0,
+            hp=10.0,
+            damage=1.0,
+            speed=1.0,
+        )
+    )
+    sources = app._collect_light_sources(room)
+    assert (140, 150, 13, LIGHT_WARM_ENEMY) in sources, "Warlock keeps the enemy pool"
+    assert (160, 150, 13, LIGHT_WARM_ENEMY) in sources, "minion keeps the enemy pool"
+    assert LIGHT_POOL_RADII["enemy"] == 13
+    assert (
+        int(app.player.x),
+        int(app.player.y) - MERVYN_LIGHT_RAISE_PX,
+        36,
+        LIGHT_WARM_PLAYER,
+    ) in sources
+    pygame.quit()
+
+
+def test_shadow_offset_flickers_away_from_nearest_fire(monkeypatch) -> None:
+    import math
+
+    app = GameApp(master_seed=1987, headless=True)
+    room = app.current_level.rooms[app.player.room_coord]
+    monkeypatch.setattr(app, "_fire_positions", lambda _room: [(100.0, 100.0)])
+    lengths = set()
+    for ticks in range(12):
+        app.ticks = ticks
+        ox, oy = app._shadow_offset(130.0, 100.0, room)
+        assert ox > 0 and oy == 0, "offset must point away from the fire"
+        length = math.hypot(ox, oy)
+        assert 3 <= length <= 6, f"offset length {length} out of range"
+        lengths.add(round(length))
+    assert len(lengths) > 1, "flicker should vary the offset length across ticks"
+
+    monkeypatch.setattr(app, "_fire_positions", lambda _room: [])
+    assert app._shadow_offset(130.0, 100.0, room) == (0, 0)
+    pygame.quit()
+
+
+def test_render_passes_directional_shadow_offsets(monkeypatch) -> None:
+    from src.render.game_app import GameApp
+
+    calls: list[tuple[int, int]] = []
+    orig = GameApp._blit_ground_shadow
+
+    def spy(self, cx, cy, w, h, offset=(0, 0)):
+        calls.append(offset)
+        return orig(self, cx, cy, w, h, offset)
+
+    monkeypatch.setattr(GameApp, "_blit_ground_shadow", spy)
+    app = GameApp(master_seed=1987, headless=True)
+    room = app.current_level.rooms[app.player.room_coord]
+    room.decorations.append(("chest", 200, 160))
+    app.ticks = 11
+    app.render()
+    assert calls, "render must request contact shadows"
+    assert any(offset != (0, 0) for offset in calls), "shadows need fire directionality"
     pygame.quit()
 
 
@@ -590,6 +693,230 @@ def test_player_warlock_and_minion_blit_with_foot_anchor(monkeypatch) -> None:
     pygame.quit()
 
 
+def test_shadow_geometry_straddles_feet_and_offsets_cast() -> None:
+    app = GameApp(master_seed=1987, headless=True)
+    for w in (16, 30, 48):
+        rect, cast_center, angle = app._shadow_geometry(123.7, 100.0, w, (4, 0))
+        assert rect.top < 100, f"contact shadow floats above the feet for w={w}"
+        assert rect.bottom > 100, f"contact shadow floats below the feet for w={w}"
+        assert rect.centerx == 123, "contact shadow must centre on the entity x"
+        assert cast_center is not None
+        assert cast_center[0] > 123 and cast_center[1] == 100
+        assert angle == 0.0
+
+        centred, no_cast, _ = app._shadow_geometry(123.7, 100.0, w, (0, 0))
+        assert no_cast is None, "a centred contact shadow needs no cast layer"
+        assert centred.top < 100 and centred.bottom > 100 and centred.centerx == 123
+
+    _, up_cast, _ = app._shadow_geometry(100.0, 100.0, 30, (0, -5))
+    assert up_cast is not None and up_cast[1] < 100, "cast must follow the away vector"
+    pygame.quit()
+
+
+def test_render_anchors_entity_shadows_at_foot_line(monkeypatch) -> None:
+    from src.core.dungeon_gen import Minion, Warlock
+    from src.render.game_app import GameApp
+
+    calls: list[tuple[float, float]] = []
+    orig = GameApp._blit_ground_shadow
+
+    def spy(self, cx, cy, w, h, offset=(0, 0)):
+        calls.append((cx, cy))
+        return orig(self, cx, cy, w, h, offset)
+
+    monkeypatch.setattr(GameApp, "_blit_ground_shadow", spy)
+    app = GameApp(master_seed=1987, headless=True)
+    room = app.current_level.rooms[app.player.room_coord]
+    room.minions.clear()
+    room.warlock = Warlock(
+        warlock_id=1,
+        name="Warlock Tier 1",
+        tier=1,
+        x=140.0,
+        y=150.0,
+        scramble_swaps=2,
+        ritual_duration=16.0,
+    )
+    room.minions.append(
+        Minion(
+            minion_id=99,
+            archetype="blade",
+            x=160.0,
+            y=150.0,
+            vx=0.0,
+            vy=0.0,
+            hp=10.0,
+            damage=1.0,
+            speed=1.0,
+        )
+    )
+    app.render()
+    assert (160.0, app._entity_foot_y(150.0)) in calls, "minion shadow at foot line"
+    assert (140.0, app._entity_foot_y(150.0)) in calls, "warlock shadow at foot line"
+    assert any(cx == app.player.x for cx, _ in calls), (
+        "player shadow must still be drawn"
+    )
+    pygame.quit()
+
+
+def test_mervyn_shadow_anchored_at_lowest_opaque_row(monkeypatch) -> None:
+    from src.render.game_app import GameApp
+    from src.render.sprite_factory import lowest_opaque_row
+
+    calls: list[tuple[float, float]] = []
+    orig = GameApp._blit_ground_shadow
+
+    def spy(self, cx, cy, w, h, offset=(0, 0)):
+        calls.append((cx, cy))
+        return orig(self, cx, cy, w, h, offset)
+
+    monkeypatch.setattr(GameApp, "_blit_ground_shadow", spy)
+    app = GameApp(master_seed=1987, headless=True)
+    room = app.current_level.rooms[app.player.room_coord]
+    room.decorations.clear()
+    room.minions.clear()
+    room.generators.clear()
+    room.warlock = None
+
+    frame = pygame.Surface((20, 20), pygame.SRCALPHA)
+    foot_row = 13
+    frame.set_at((5, foot_row), (200, 120, 60, 255))
+    assert lowest_opaque_row(frame) == foot_row
+    monkeypatch.setattr(
+        type(app.sprites),
+        "get_mervyn_dungeon_frames",
+        lambda _self, **_kwargs: [frame, frame, frame, frame],
+    )
+
+    app.render()
+    expected = app._entity_foot_y(app.player.y) - frame.get_height() + foot_row
+    assert (app.player.x, expected) in calls, "player shadow must sit on the drawn foot row"
+    assert expected < app._entity_foot_y(app.player.y), (
+        "bottom sprite padding must not push the shadow below the feet"
+    )
+    pygame.quit()
+
+
+def test_dungeon_shadows_use_contact_and_cast_builders(monkeypatch) -> None:
+    from src.render.game_app import GameApp
+    from src.render.sprite_factory import SpriteFactory
+
+    counts = {"ground": 0, "contact": 0, "cast": 0}
+    orig_g = SpriteFactory.build_ground_shadow
+    orig_c = SpriteFactory.build_contact_shadow
+    orig_k = SpriteFactory.build_cast_shadow
+
+    def spy_g(self, *a, **k):
+        counts["ground"] += 1
+        return orig_g(self, *a, **k)
+
+    def spy_c(self, *a, **k):
+        counts["contact"] += 1
+        return orig_c(self, *a, **k)
+
+    def spy_k(self, *a, **k):
+        counts["cast"] += 1
+        return orig_k(self, *a, **k)
+
+    monkeypatch.setattr(SpriteFactory, "build_ground_shadow", spy_g)
+    monkeypatch.setattr(SpriteFactory, "build_contact_shadow", spy_c)
+    monkeypatch.setattr(SpriteFactory, "build_cast_shadow", spy_k)
+
+    offsets: list[tuple[int, int]] = []
+    orig = GameApp._blit_ground_shadow
+
+    def spy(self, cx, cy, w, h, offset=(0, 0)):
+        offsets.append(offset)
+        return orig(self, cx, cy, w, h, offset)
+
+    monkeypatch.setattr(GameApp, "_blit_ground_shadow", spy)
+    app = GameApp(master_seed=1987, headless=True)
+    room = app.current_level.rooms[app.player.room_coord]
+    room.minions.clear()
+    room.generators.clear()
+    room.warlock = None
+    room.decorations.append(("chest", 200, 160))
+    app.ticks = 11
+    app.render()
+
+    assert counts["ground"] == 0, "dungeon entities must not use build_ground_shadow"
+    assert counts["contact"] == len(offsets), "one contact builder per shadow"
+    assert counts["cast"] == sum(1 for o in offsets if o != (0, 0)), (
+        "one cast builder per lit entity/prop"
+    )
+    assert offsets and counts["contact"] >= 1
+    pygame.quit()
+
+
+def test_ritual_braziers_centred_in_four_niches(monkeypatch) -> None:
+    from src.render.overlay_renderer import OverlayRenderer
+    from src.render.sprite_factory import (
+        RITUAL_NICHE_CY,
+        RITUAL_NICHE_INNER_CY,
+        RITUAL_NICHE_XS,
+        SpriteFactory,
+        ritual_niche_cy,
+    )
+
+    pygame.init()
+    frames: list[int] = []
+    brazier_surfaces: list[pygame.Surface] = []
+    orig_brazier = SpriteFactory.build_ritual_brazier
+
+    def spy_brazier(self, frame=0):
+        frames.append(frame)
+        surf = orig_brazier(self, frame)
+        brazier_surfaces.append(surf)
+        return surf
+
+    monkeypatch.setattr(SpriteFactory, "build_ritual_brazier", spy_brazier)
+
+    class RecordingSurface(pygame.Surface):
+        def __init__(self) -> None:
+            super().__init__((640, 360), pygame.SRCALPHA)
+            self.records: list[tuple[pygame.Surface, pygame.Rect]] = []
+
+        def blit(self, source, dest, area=None, special_flags=0):
+            if isinstance(source, pygame.Surface):
+                rect = dest if isinstance(dest, pygame.Rect) else pygame.Rect(dest, (0, 0))
+                self.records.append((source, rect.copy()))
+            return super().blit(source, dest, area, special_flags)
+
+    overlay = OverlayRenderer()
+    session = _ritual_session(adjacent_only=True)
+    surface = RecordingSurface()
+    overlay.draw_ritual(surface, session, SpriteFactory(scale=2), 24)
+
+    assert len(frames) == 4, "draw_ritual must build one brazier per niche"
+    assert all(0 <= f < 3 for f in frames)
+
+    brazier_ids = {id(s) for s in brazier_surfaces}
+    placed = [rect for src, rect in surface.records if id(src) in brazier_ids]
+    assert len(placed) == 4, "exactly four brazier blits expected"
+    xs = sorted(rect.centerx for rect in placed)
+    assert xs == sorted(RITUAL_NICHE_XS), "braziers must centre on the niche xs"
+    assert 60 not in xs and 580 not in xs, "no free-standing braziers remain"
+    niches = {
+        bx: pygame.Rect(bx - 20, ritual_niche_cy(bx) - 28, 40, 56)
+        for bx in RITUAL_NICHE_XS
+    }
+    bolt_y = 196
+    for rect in placed:
+        cy = ritual_niche_cy(rect.centerx)
+        assert rect.bottom == cy + 23
+        niche = niches[rect.centerx]
+        assert niche.contains(rect), "brazier must sit fully inside its niche"
+        assert rect.width + 8 <= niche.width, "niche must hold brazier width with margin"
+        assert rect.height + 8 <= niche.height, "niche must hold brazier height with margin"
+        assert 0 <= rect.left and rect.right <= 640, "brazier must stay on-screen"
+        if cy == RITUAL_NICHE_INNER_CY:
+            assert cy < RITUAL_NICHE_CY
+            assert rect.bottom <= bolt_y - 30, "inner brazier must clear the bolt spine"
+        else:
+            assert rect.bottom == RITUAL_NICHE_CY + 23
+    pygame.quit()
+
+
 def test_ritual_overlay_uses_combatants_beam_orb_and_header(monkeypatch) -> None:
     from src.render.overlay_renderer import OverlayRenderer
     from src.render.sprite_factory import SpriteFactory
@@ -634,3 +961,1610 @@ def test_ritual_overlay_uses_combatants_beam_orb_and_header(monkeypatch) -> None
     header = overlay._ritual_header_text(session)
     assert "WARLOCK TIER 2" in header and "NORMAL" in header
     pygame.quit()
+
+
+def test_sound_constants() -> None:
+    from src.render import sound_fx
+
+    assert sound_fx.SAMPLE_RATE == 22050
+    assert sound_fx.STYLES == ("chiptune", "metal")
+    assert sound_fx.TRACKS == ("title", "dungeon", "ritual")
+    assert len(sound_fx.SFX_NAMES) == 10
+
+
+def test_sound_tracks_are_int16_deterministic_and_seamless() -> None:
+    import array
+
+    from src.render import sound_fx
+
+    rate = 8000
+    for style in sound_fx.STYLES:
+        for track in sound_fx.TRACKS:
+            samples = sound_fx.synth_track(style, track, rate)
+            again = sound_fx.synth_track(style, track, rate)
+            assert isinstance(samples, array.array)
+            assert samples.typecode == "h"
+            assert len(samples) > rate
+            assert samples.tobytes() == again.tobytes()
+            assert abs(samples[0]) <= 600
+            assert abs(samples[-1]) <= 600
+
+    sound_fx._TRACK_CACHE.clear()
+    first = sound_fx.synth_track("chiptune", "ritual", 8000)
+    sound_fx._TRACK_CACHE.clear()
+    second = sound_fx.synth_track("chiptune", "ritual", 8000)
+    assert first.tobytes() == second.tobytes()
+
+    sound_fx._TRACK_CACHE.clear()
+    first = sound_fx.synth_track("metal", "title", 8000)
+    sound_fx._TRACK_CACHE.clear()
+    second = sound_fx.synth_track("metal", "title", 8000)
+    assert first.tobytes() == second.tobytes()
+
+
+def test_metal_tracks_are_32_bar_multisection() -> None:
+    import hashlib
+    import itertools
+
+    from src.render import sound_fx
+
+    assert sound_fx.METAL_BARS == 32
+    assert sound_fx.METAL_BEATS_PER_BAR == 4
+    assert sound_fx.METAL_SECTIONS == ("A", "A2", "B", "C")
+    assert sound_fx.METAL_SECTION_BARS == 8
+    assert sound_fx.METAL_TEMPOS == {"title": 138, "dungeon": 152, "ritual": 188}
+    assert sound_fx.METAL_SYNTH_RATE_CAP == 11025
+
+    for track in sound_fx.TRACKS:
+        samples = sound_fx.synth_track("metal", track, 8000)
+        expected = int(
+            sound_fx.METAL_BARS
+            * sound_fx.METAL_BEATS_PER_BAR
+            * (60 / sound_fx.METAL_TEMPOS[track])
+            * 8000
+        )
+        assert len(samples) == expected
+        offsets = sound_fx.metal_section_offsets(8000, sound_fx.METAL_TEMPOS[track])
+        assert len(offsets) == 4
+        assert offsets[0] == 0
+        assert all(a < b for a, b in itertools.pairwise(offsets))
+        bounds = offsets + [len(samples)]
+        hashes = [
+            hashlib.sha1(samples[bounds[i] : bounds[i + 1]].tobytes()).hexdigest()
+            for i in range(4)
+        ]
+        assert len(set(hashes)) == 4, f"{track} sections must differ"
+
+
+def test_goldberg_arrangement_structure() -> None:
+    from src.render import sound_fx
+
+    assert sound_fx.GOLDBERG_ARIA_BASS == (43, 42, 40, 38, 35, 36, 38, 43)
+    for track in sound_fx.TRACKS:
+        arrangement = sound_fx.goldberg_arrangement(track)
+        assert set(arrangement) == set(sound_fx.METAL_SECTIONS)
+        for section in sound_fx.METAL_SECTIONS:
+            data = arrangement[section]
+            assert len(data["roots"]) == 32
+            assert len(data["leads"]) == 64
+            assert len(data["bass"]) == 8
+            assert isinstance(data["twin"], bool)
+
+
+def test_goldberg_title_dungeon_ritual_material() -> None:
+    import itertools
+
+    from src.render import sound_fx
+
+    title = sound_fx.goldberg_arrangement("title")
+    for section in sound_fx.METAL_SECTIONS:
+        assert list(title[section]["bass"]) == list(sound_fx.GOLDBERG_ARIA_BASS)
+        assert title[section]["twin"] is False
+
+    dungeon = sound_fx.goldberg_arrangement("dungeon")
+    bass_arrays = {tuple(dungeon[s]["bass"]) for s in sound_fx.METAL_SECTIONS}
+    assert len(bass_arrays) == 4, "dungeon sections must use distinct bass material"
+    for section in sound_fx.METAL_SECTIONS:
+        leads = dungeon[section]["leads"]
+        assert len(set(leads)) >= 8, "dungeon needs scalar sixteenth-run pitch variety"
+        steps = [abs(b - a) for a, b in itertools.pairwise(leads)]
+        assert sum(1 for step in steps if step <= 2) >= len(steps) * 0.75
+
+    ritual = sound_fx.goldberg_arrangement("ritual")
+    for section in sound_fx.METAL_SECTIONS:
+        assert ritual[section]["twin"] is True
+        assert len(set(ritual[section]["leads"])) >= 12
+
+
+def test_metal_rate_cap_resamples_to_requested_length(monkeypatch) -> None:
+    from src.render import sound_fx
+
+    seen_rates: list[int] = []
+
+    def cheap_section(section, roots, leads, beat, sample_rate, drive, **kwargs):
+        seen_rates.append(int(sample_rate))
+        return []
+
+    monkeypatch.setattr(sound_fx, "_metal_section", cheap_section)
+    sound_fx._TRACK_CACHE.clear()
+    try:
+        assert sound_fx.METAL_SYNTH_RATE_CAP < sound_fx.SAMPLE_RATE
+        samples = sound_fx.synth_track("metal", "title", sound_fx.SAMPLE_RATE)
+        expected = int(
+            sound_fx.METAL_BARS
+            * sound_fx.METAL_BEATS_PER_BAR
+            * (60 / sound_fx.METAL_TEMPOS["title"])
+            * sound_fx.SAMPLE_RATE
+        )
+        assert len(samples) == expected
+        assert seen_rates == [sound_fx.METAL_SYNTH_RATE_CAP] * len(
+            sound_fx.METAL_SECTIONS
+        ), "metal must synthesize at the capped rate, then resample"
+    finally:
+        sound_fx._TRACK_CACHE.clear()
+
+
+def test_metal_palm_mute_has_lower_tail_rms() -> None:
+    import math
+
+    from src.render import sound_fx
+
+    beat = 60 / sound_fx.METAL_TEMPOS["title"]
+    open_chord = sound_fx._power_chord(38, beat, sound_fx.SAMPLE_RATE, palm_muted=False)
+    muted = sound_fx._power_chord(38, beat, sound_fx.SAMPLE_RATE, palm_muted=True)
+    assert len(open_chord) == len(muted)
+
+    def tail_rms(samples: list[int]) -> float:
+        tail = samples[int(len(samples) * 0.75) :]
+        return math.sqrt(sum(value * value for value in tail) / len(tail))
+
+    assert tail_rms(muted) < tail_rms(open_chord)
+
+
+def test_metal_section_layers_and_c_bridge_arpeggio(monkeypatch) -> None:
+    from src.render import sound_fx
+
+    sample_rate = 8000
+    beat = 60.0 / sound_fx.METAL_TEMPOS["title"]
+    roots = [38, 38, 41, 43] * 4
+    leads = [74, 76, 77, 79, 81, 79, 77, 76] * 4
+
+    layer_names = (
+        "_power_chord",
+        "_detuned_lead",
+        "_slide_lead",
+        "_counter_melody",
+        "_gallop_bass",
+        "_chord_rhythm",
+        "_metal_drums",
+        "_arpeggio",
+    )
+    originals = {name: getattr(sound_fx, name) for name in layer_names}
+    original_tone = sound_fx._tone
+    voices: set[str] = set()
+    arpeggio_roots: list[list[float]] = []
+    arpeggio_audio: list[int] = []
+    tone_calls = {"A": 0, "C": 0}
+    current = {"section": "A"}
+
+    def wrap(name):
+        def wrapper(*args, **kwargs):
+            voices.add(name)
+            if name == "_arpeggio":
+                arpeggio_roots.append(list(args[0]))
+                audio = originals[name](*args, **kwargs)
+                arpeggio_audio.extend(audio)
+                return audio
+            return originals[name](*args, **kwargs)
+
+        return wrapper
+
+    def tone_wrapper(frequencies, *args, **kwargs):
+        tone_calls[current["section"]] += 1
+        return original_tone(frequencies, *args, **kwargs)
+
+    for name in layer_names:
+        monkeypatch.setattr(sound_fx, name, wrap(name))
+    monkeypatch.setattr(sound_fx, "_tone", tone_wrapper)
+
+    sound_fx._metal_section("A", roots, leads, beat, sample_rate, 1.8)
+    a_voices = set(voices)
+    a_tones = tone_calls["A"]
+    voices.clear()
+
+    current["section"] = "C"
+    sound_fx._metal_section("C", roots, leads, beat, sample_rate, 1.8)
+    c_tones = tone_calls["C"]
+
+    assert len(a_voices) >= 4, "metal section A must mix at least four named voices"
+    assert "_arpeggio" not in a_voices
+    assert "_arpeggio" in voices, "the C bridge must add the arpeggio climax"
+    assert arpeggio_roots and arpeggio_roots[0] == roots[:: sound_fx.METAL_BEATS_PER_BAR]
+    assert any(value != 0 for value in arpeggio_audio)
+    assert c_tones > a_tones, "the C bridge must be denser than the A section"
+
+
+def test_metal_drums_sixteenth_grid_and_four_bar_fill(monkeypatch) -> None:
+    import math
+
+    from src.render import sound_fx
+
+    sample_rate = 8000
+    beat = 60.0 / sound_fx.METAL_TEMPOS["ritual"]
+    bar_beats = sound_fx.METAL_BEATS_PER_BAR
+    beats = bar_beats * 4
+
+    starts: list[int] = []
+    original_overlay = sound_fx._overlay
+
+    def spy(dst, start, src):
+        starts.append(start)
+        return original_overlay(dst, start, src)
+
+    monkeypatch.setattr(sound_fx, "_overlay", spy)
+    filled = sound_fx._metal_drums(beats, beat, sample_rate, fill=True, seed=13)
+    monkeypatch.setattr(sound_fx, "_overlay", original_overlay)
+    again = sound_fx._metal_drums(beats, beat, sample_rate, fill=True, seed=13)
+    plain = sound_fx._metal_drums(beats, beat, sample_rate, fill=False, seed=13)
+
+    assert filled == again, "metal drums must be deterministic"
+    assert any(value != 0 for value in filled)
+    sixteenth = int(beat * 0.25 * sample_rate)
+    assert sixteenth in set(starts), "metal kit must land on sixteenth-note subdivisions"
+    assert len(set(starts)) >= beats * 4, "four bars need a full sixteenth grid"
+
+    bar_len = int(bar_beats * beat * sample_rate)
+    tail = filled[-bar_len:]
+    plain_tail = plain[-bar_len:]
+
+    def rms(segment: list[int]) -> float:
+        return math.sqrt(sum(value * value for value in segment) / len(segment))
+
+    assert len(filled) == len(plain)
+    assert rms(tail) > rms(plain_tail), "the fill must add energy over the final bar"
+
+
+def test_metal_tracks_byte_deterministic_across_cache_clears() -> None:
+    from src.render import sound_fx
+
+    try:
+        for track in sound_fx.TRACKS:
+            sound_fx._TRACK_CACHE.clear()
+            first = sound_fx.synth_track("metal", track, 8000)
+            sound_fx._TRACK_CACHE.clear()
+            second = sound_fx.synth_track("metal", track, 8000)
+            expected = int(
+                sound_fx.METAL_BARS
+                * sound_fx.METAL_BEATS_PER_BAR
+                * (60 / sound_fx.METAL_TEMPOS[track])
+                * 8000
+            )
+            assert len(first) == expected
+            assert first.tobytes() == second.tobytes()
+    finally:
+        sound_fx._TRACK_CACHE.clear()
+
+
+def test_metal_track_bar_dynamics_vary() -> None:
+    import math
+
+    from src.render import sound_fx
+
+    sound_fx._TRACK_CACHE.clear()
+    samples = sound_fx.synth_track("metal", "dungeon", 8000)
+    beat = 60.0 / sound_fx.METAL_TEMPOS["dungeon"]
+    bar_len = int(sound_fx.METAL_BEATS_PER_BAR * beat * 8000)
+    levels = []
+    for bar in range(sound_fx.METAL_BARS):
+        segment = samples[bar * bar_len : (bar + 1) * bar_len]
+        levels.append(math.sqrt(sum(value * value for value in segment) / len(segment)))
+    assert max(levels) > min(levels) * 1.15, "per-bar RMS must vary with the dynamics curve"
+
+
+def test_crash_is_deterministic_and_long() -> None:
+    from src.render import sound_fx
+
+    crash = sound_fx._crash(sound_fx.SAMPLE_RATE)
+    assert crash == sound_fx._crash(sound_fx.SAMPLE_RATE)
+    assert len(crash) >= int(0.3 * sound_fx.SAMPLE_RATE)
+    assert any(abs(value) > 1000 for value in crash)
+
+
+def test_crash_is_overlaid_at_section_boundaries(monkeypatch) -> None:
+    from src.render import sound_fx
+
+    rate = 8000
+    sound_fx._TRACK_CACHE.clear()
+    with_crash = list(sound_fx.synth_track("metal", "dungeon", rate))
+    sound_fx._TRACK_CACHE.clear()
+    silence = [0] * int(0.45 * rate)
+    monkeypatch.setattr(sound_fx, "_crash", lambda *args, **kwargs: silence)
+    without_crash = list(sound_fx.synth_track("metal", "dungeon", rate))
+    sound_fx._TRACK_CACHE.clear()
+
+    offsets = sound_fx.metal_section_offsets(
+        rate, sound_fx.METAL_TEMPOS["dungeon"]
+    )
+    for offset in offsets:
+        window = 300
+        assert with_crash[offset : offset + window] != without_crash[offset : offset + window]
+
+
+def test_chiptune_tracks_are_unaffected_by_metal_constants() -> None:
+    from src.render import sound_fx
+
+    rate = 8000
+    for track in sound_fx.TRACKS:
+        samples = sound_fx.synth_track("chiptune", track, rate)
+        assert samples.tobytes() == sound_fx.synth_track("chiptune", track, rate).tobytes()
+        expected = int(
+            sound_fx.CHIPTUNE_BARS
+            * sound_fx.CHIPTUNE_BEATS_PER_BAR
+            * (60 / sound_fx.CHIPTUNE_TEMPOS[track])
+            * rate
+        )
+        assert len(samples) == expected
+        assert len(samples) != len(sound_fx.synth_track("metal", track, rate))
+
+
+def test_polyphonic_style_voices_and_percussion_grid() -> None:
+    from src.render import sound_fx
+
+    assert sound_fx.PERCUSSION_SUBDIVISION == 16
+    assert sound_fx.CHIPTUNE_BARS == 32
+    assert sound_fx.CHIPTUNE_BEATS_PER_BAR == 4
+    assert sound_fx.CHIPTUNE_SECTION_BARS == 8
+    assert sound_fx.CHIPTUNE_SYNTH_RATE_CAP == 11025
+    assert sound_fx.CHIPTUNE_BARS // len(sound_fx.SONG_SECTIONS) == sound_fx.CHIPTUNE_SECTION_BARS
+    assert sound_fx.SONG_SECTIONS == ("A", "A2", "B", "C")
+    for style in ("chiptune", "metal"):
+        voices = sound_fx.STYLE_VOICES[style]
+        assert len(set(voices)) >= 4, f"{style} needs at least four independent voices"
+        for layer in ("lead", "counter", "bass", "rhythm"):
+            assert layer in voices, f"{style} is missing the {layer} layer"
+
+
+def test_chiptune_tracks_are_32_bar_sections() -> None:
+    import hashlib
+    import itertools
+
+    from src.render import sound_fx
+
+    for track in sound_fx.TRACKS:
+        samples = sound_fx.synth_track("chiptune", track, 8000)
+        expected = int(
+            sound_fx.CHIPTUNE_BARS
+            * sound_fx.CHIPTUNE_BEATS_PER_BAR
+            * (60 / sound_fx.CHIPTUNE_TEMPOS[track])
+            * 8000
+        )
+        assert len(samples) == expected
+        offsets = sound_fx.track_section_offsets("chiptune", track, 8000)
+        assert len(offsets) == len(sound_fx.SONG_SECTIONS)
+        assert offsets[0] == 0
+        assert all(a < b for a, b in itertools.pairwise(offsets))
+        section_len = int(
+            sound_fx.CHIPTUNE_SECTION_BARS
+            * sound_fx.CHIPTUNE_BEATS_PER_BAR
+            * (60 / sound_fx.CHIPTUNE_TEMPOS[track])
+            * 8000
+        )
+        assert all(b - a == section_len for a, b in itertools.pairwise(offsets))
+        bounds = offsets + [len(samples)]
+        hashes = [
+            hashlib.sha1(samples[bounds[i] : bounds[i + 1]].tobytes()).hexdigest()
+            for i in range(len(sound_fx.SONG_SECTIONS))
+        ]
+        assert len(set(hashes)) == 4, f"{track} sections must differ"
+
+
+def test_chiptune_32bar_uses_shared_goldberg_sections(monkeypatch) -> None:
+    from src.render import sound_fx
+
+    records: list[tuple[object, dict, str, int]] = []
+
+    def cheap_section(section, data, beat, sample_rate, *, track, seed):
+        records.append((section, data, track, seed))
+        return [0] * 16
+
+    monkeypatch.setattr(sound_fx, "_chiptune_section", cheap_section)
+
+    for track in sound_fx.TRACKS:
+        records.clear()
+        arrangement = sound_fx.goldberg_arrangement(track)
+        sound_fx._chiptune_32bar(track, 8000)
+        assert [row[0] for row in records] == list(sound_fx.SONG_SECTIONS), (
+            f"{track} must render all four sections once"
+        )
+        assert all(row[2] == track for row in records)
+        for section, data, _track, _seed in records:
+            expected = arrangement[section]
+            assert data["bass"] == expected["bass"]
+            assert data["leads"] == expected["leads"]
+            assert data["twin"] is expected["twin"]
+
+    title = sound_fx.goldberg_arrangement("title")
+    for section in sound_fx.SONG_SECTIONS:
+        assert list(title[section]["bass"]) == list(sound_fx.GOLDBERG_ARIA_BASS)
+
+    dungeon = sound_fx.goldberg_arrangement("dungeon")
+    assert len({tuple(dungeon[s]["bass"]) for s in sound_fx.SONG_SECTIONS}) == 4, (
+        "dungeon sections must use distinct bass material"
+    )
+    for section in sound_fx.SONG_SECTIONS:
+        assert len(set(dungeon[section]["leads"])) >= 8, (
+            "dungeon needs scalar sixteenth-run pitch variety"
+        )
+
+    ritual = sound_fx.goldberg_arrangement("ritual")
+    for section in sound_fx.SONG_SECTIONS:
+        assert ritual[section]["twin"] is True
+        assert len(set(ritual[section]["leads"])) >= 12
+
+
+def test_chiptune_rate_cap_resamples_to_requested_length(monkeypatch) -> None:
+    from src.render import sound_fx
+
+    seen_rates: list[int] = []
+
+    def cheap_section(section, data, beat, sample_rate, *, track, seed):
+        seen_rates.append(int(sample_rate))
+        return []
+
+    monkeypatch.setattr(sound_fx, "_chiptune_section", cheap_section)
+    sound_fx._TRACK_CACHE.clear()
+    try:
+        assert sound_fx.CHIPTUNE_SYNTH_RATE_CAP < sound_fx.SAMPLE_RATE
+        samples = sound_fx.synth_track("chiptune", "title", sound_fx.SAMPLE_RATE)
+        expected = int(
+            sound_fx.CHIPTUNE_BARS
+            * sound_fx.CHIPTUNE_BEATS_PER_BAR
+            * (60 / sound_fx.CHIPTUNE_TEMPOS["title"])
+            * sound_fx.SAMPLE_RATE
+        )
+        assert len(samples) == expected
+        assert seen_rates == [sound_fx.CHIPTUNE_SYNTH_RATE_CAP] * len(
+            sound_fx.SONG_SECTIONS
+        ), "chiptune must synthesize at the capped rate, then resample"
+    finally:
+        sound_fx._TRACK_CACHE.clear()
+
+
+def test_chiptune_sections_use_harpsichord_triangle_and_percussion(monkeypatch) -> None:
+    from src.render import sound_fx
+
+    sample_rate = 8000
+    beat = 60.0 / sound_fx.CHIPTUNE_TEMPOS["title"]
+    voices: set[str] = set()
+    tone_calls: list[dict] = []
+
+    originals = {
+        name: getattr(sound_fx, name)
+        for name in ("_harpsichord", "_triangle_bass", "_percussion")
+    }
+    original_tone = sound_fx._tone
+
+    def wrap(name):
+        def wrapper(*args, **kwargs):
+            voices.add(name)
+            return originals[name](*args, **kwargs)
+
+        return wrapper
+
+    def tone_spy(freqs, duration, sample_rate_, **kwargs):
+        tone_calls.append(kwargs)
+        return original_tone(freqs, duration, sample_rate_, **kwargs)
+
+    for name in originals:
+        monkeypatch.setattr(sound_fx, name, wrap(name))
+    monkeypatch.setattr(sound_fx, "_tone", tone_spy)
+
+    for track in sound_fx.TRACKS:
+        sound_fx._chiptune_section(
+            "A",
+            sound_fx.goldberg_arrangement(track)["A"],
+            beat,
+            sample_rate,
+            track=track,
+            seed=1,
+        )
+
+    assert {"_harpsichord", "_triangle_bass", "_percussion"} <= voices
+    pulses = [c for c in tone_calls if c.get("waveform", "pulse") == "pulse"]
+    assert pulses
+    assert {c.get("duty", 0.5) for c in pulses} <= {0.125, 0.25}
+    assert all(c.get("decay", 0.0) > 0 for c in pulses)
+    triangles = [c for c in tone_calls if c.get("waveform") == "triangle"]
+    assert triangles
+    assert not any(
+        c.get("waveform", "pulse") == "pulse" and c.get("duty", 0.5) == 0.5
+        for c in tone_calls
+    )
+
+
+def test_chiptune_removes_16bar_helpers_and_keeps_cache_semantics() -> None:
+    from src.render import sound_fx
+
+    assert not hasattr(sound_fx, "_chiptune_arrangement")
+    assert not hasattr(sound_fx, "_chiptune_16bar")
+    assert hasattr(sound_fx, "_chiptune_32bar")
+
+    sound_fx._TRACK_CACHE.clear()
+    try:
+        first = sound_fx.synth_track("chiptune", "dungeon", 8000)
+        assert ("chiptune", "dungeon", 8000) in sound_fx._TRACK_CACHE
+        second = sound_fx.synth_track("chiptune", "dungeon", 8000)
+        assert first is second
+    finally:
+        sound_fx._TRACK_CACHE.clear()
+
+
+def test_percussion_helper_is_sixteenth_grid_and_deterministic(monkeypatch) -> None:
+    from src.render import sound_fx
+
+    sample_rate = 8000
+    beat = 60.0 / sound_fx.CHIPTUNE_TEMPOS["dungeon"]
+    starts: list[int] = []
+    original_overlay = sound_fx._overlay
+
+    def spy(dst, start, src):
+        starts.append(start)
+        return original_overlay(dst, start, src)
+
+    monkeypatch.setattr(sound_fx, "_overlay", spy)
+    first = sound_fx._percussion(4, beat, sample_rate, subdivision=16, seed=11)
+    monkeypatch.setattr(sound_fx, "_overlay", original_overlay)
+    second = sound_fx._percussion(4, beat, sample_rate, subdivision=16, seed=11)
+
+    assert first == second
+    assert any(value != 0 for value in first)
+    sixteenth = int(beat * 0.25 * sample_rate)
+    assert sixteenth in set(starts), "percussion must land on sixteenth-note subdivisions"
+    assert len(set(starts)) >= 16, "a four-beat bar needs sixteen grid events"
+
+
+def test_arpeggio_helper_spans_two_octaves(monkeypatch) -> None:
+    import math
+
+    from src.render import sound_fx
+
+    freqs: list[float] = []
+    original_tone = sound_fx._tone
+
+    def spy(frequencies, *args, **kwargs):
+        freqs.extend(frequencies)
+        return original_tone(frequencies, *args, **kwargs)
+
+    beat = 60.0 / sound_fx.CHIPTUNE_TEMPOS["ritual"]
+    monkeypatch.setattr(sound_fx, "_tone", spy)
+    first = sound_fx._arpeggio([45, 48], beat, 8000)
+    monkeypatch.setattr(sound_fx, "_tone", original_tone)
+    second = sound_fx._arpeggio([45, 48], beat, 8000)
+
+    assert first == second
+    assert first
+    midis = {round(69 + 12 * math.log2(freq / 440.0)) for freq in freqs}
+    assert len(midis) >= 8, "the climax arpeggio must span at least two octaves"
+
+
+def test_apply_bar_dynamics_follows_gain_curve() -> None:
+    import math
+
+    from src.render import sound_fx
+
+    sample_rate = 8000
+    beat = 60.0 / sound_fx.CHIPTUNE_TEMPOS["title"]
+    bars = 4
+    bar_len = int(beat * sound_fx.CHIPTUNE_BEATS_PER_BAR * sample_rate)
+    signal = [8000] * (bar_len * bars)
+    gains = [0.25, 0.5, 0.75, 1.0]
+    out = sound_fx._apply_bar_dynamics(
+        signal, bars, beat, sample_rate, gains=gains
+    )
+    for bar, gain in enumerate(gains):
+        segment = out[bar * bar_len : (bar + 1) * bar_len]
+        rms = math.sqrt(sum(value * value for value in segment) / len(segment))
+        assert abs(rms - 8000 * gain) <= 8000 * 0.01
+
+
+def test_sound_sfx_are_int16_deterministic() -> None:
+    import array
+
+    from src.render import sound_fx
+
+    for name in sorted(sound_fx.SFX_NAMES):
+        samples = sound_fx.synth_sfx(name)
+        again = sound_fx.synth_sfx(name)
+        assert isinstance(samples, array.array)
+        assert samples.typecode == "h"
+        assert len(samples) > 0
+        assert samples.tobytes() == again.tobytes()
+
+    sound_fx._SFX_CACHE.clear()
+    first = sound_fx.synth_sfx("ritual_win", 8000)
+    sound_fx._SFX_CACHE.clear()
+    second = sound_fx.synth_sfx("ritual_win", 8000)
+    assert first.tobytes() == second.tobytes()
+
+
+def test_sound_manager_disabled_when_mixer_init_fails(monkeypatch) -> None:
+    from src.render import sound_fx
+
+    pygame.mixer.quit()
+
+    def boom(*args, **kwargs):
+        raise pygame.error("no audio device")
+
+    monkeypatch.setattr(pygame.mixer, "init", boom)
+    manager = sound_fx.SoundFX()
+    manager.init()
+    assert manager.enabled is False
+    manager.play_track("title")
+    assert manager.current_track == "title"
+    manager.play_sfx("spell_cast")
+    manager.stop_track()
+    assert manager.current_track is None
+    pygame.mixer.quit()
+
+
+def test_sound_manager_dummy_mixer_and_track_cache(monkeypatch) -> None:
+    from src.render import sound_fx
+
+    pygame.mixer.quit()
+    manager = sound_fx.SoundFX(style="chiptune")
+    manager.init()
+    assert manager.enabled is True
+    assert pygame.mixer.get_init() == (sound_fx.SAMPLE_RATE, -16, 1)
+
+    builds = {"count": 0}
+    original = sound_fx._build_track
+
+    def spy(style, track, sample_rate):
+        builds["count"] += 1
+        return original(style, track, sample_rate)
+
+    monkeypatch.setattr(sound_fx, "_build_track", spy)
+    sound_fx._TRACK_CACHE.clear()
+    manager.play_track("title")
+    manager.play_track("dungeon")
+    assert builds["count"] == 2
+
+    sound_fx._TRACK_CACHE.clear()
+    first = sound_fx.synth_track("metal", "ritual", 8000)
+    second = sound_fx.synth_track("metal", "ritual", 8000)
+    assert first.tobytes() == second.tobytes()
+    assert builds["count"] == 3
+    pygame.mixer.quit()
+
+
+def test_sound_manager_controls_record_state() -> None:
+    from src.render import sound_fx
+
+    pygame.mixer.quit()
+    manager = sound_fx.SoundFX(muted=True)
+    manager.init()
+    manager.play_track("title")
+    assert manager.current_track == "title"
+    manager.play_track("dungeon")
+    assert manager.current_track == "dungeon"
+
+    first_style = manager.style
+    other_style = manager.cycle_style()
+    assert other_style != first_style
+    assert manager.style == other_style
+
+    manager.play_track("ritual")
+    assert manager.current_track == "ritual"
+    manager.stop_track()
+    assert manager.current_track is None
+    assert manager.toggle_mute() is False
+    assert manager.muted is False
+    assert manager.toggle_mute() is True
+    assert manager.muted is True
+    pygame.mixer.quit()
+
+
+def test_sound_no_file_reads(monkeypatch) -> None:
+    import builtins
+
+    from src.render import sound_fx
+
+    sound_fx._TRACK_CACHE.clear()
+    sound_fx._SFX_CACHE.clear()
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("synthesis must not read files")
+
+    monkeypatch.setattr(builtins, "open", forbidden)
+    assert len(sound_fx.synth_sfx("hit_enemy", 8000)) > 0
+    assert len(sound_fx.synth_track("metal", "title", 8000)) > 0
+
+
+def test_sound_manager_sound_construction_error_is_safe(monkeypatch) -> None:
+    from src.render import sound_fx
+
+    pygame.mixer.quit()
+    manager = sound_fx.SoundFX()
+    manager.init()
+    assert manager.enabled is True
+
+    def boom(*args, **kwargs):
+        raise pygame.error("sound device lost")
+
+    monkeypatch.setattr(pygame.mixer, "Sound", boom)
+    broken = sound_fx.SoundFX()
+    broken.init()
+    assert broken.enabled is False
+    broken.play_track("title")
+    assert broken.current_track == "title"
+    broken.play_sfx("spell_cast")
+    broken.stop_track()
+    assert broken.current_track is None
+    pygame.mixer.quit()
+
+
+class _NoKeys:
+    def __getitem__(self, key):
+        return False
+
+
+class _FontSpy:
+    def __init__(self, font):
+        self._font = font
+        self.by_id: dict[int, str] = {}
+        self._keep: list[pygame.Surface] = []
+
+    def render(self, text, antialias=True, color=(0, 0, 0), background=None):
+        surface = self._font.render(text, antialias, color, background)
+        self._keep.append(surface)
+        self.by_id[id(surface)] = text
+        return surface
+
+
+class _RecordingSurface(pygame.Surface):
+    def __init__(self) -> None:
+        super().__init__((640, 360))
+        self.records: list[tuple[int, pygame.Rect]] = []
+
+    def blit(self, source, dest, area=None, special_flags=0):
+        rect = dest if isinstance(dest, pygame.Rect) else pygame.Rect(dest, (0, 0))
+        if isinstance(source, pygame.Surface):
+            self.records.append((id(source), rect.copy()))
+        return super().blit(source, dest, area, special_flags)
+
+
+def _record_sfx(monkeypatch, app) -> list[str]:
+    played: list[str] = []
+    monkeypatch.setattr(app.sound, "play_sfx", played.append)
+    return played
+
+
+def _explore_step(app, monkeypatch, events) -> None:
+    import src.render.game_app as game_app_module
+
+    monkeypatch.setattr(game_app_module, "step_room_simulation", lambda **kwargs: events)
+    monkeypatch.setattr(pygame.key, "get_pressed", lambda: _NoKeys())
+    app.step(1.0 / 60.0)
+
+
+def test_game_app_sound_track_syncs_with_mode() -> None:
+    app = GameApp(master_seed=1987, headless=True, start_on_title=True)
+    assert app.sound.current_track == "title"
+
+    app.mode = "EXPLORE"
+    app.step(1.0 / 60.0)
+    assert app.sound.current_track == "dungeon"
+
+    app.mode = "RITUAL"
+    app.ritual = None
+    app.step(1.0 / 60.0)
+    assert app.sound.current_track == "ritual"
+    pygame.quit()
+
+
+def test_game_app_headless_sound_muted_by_default() -> None:
+    app = GameApp(master_seed=1987, headless=True, start_on_title=True)
+    assert app.sound.muted is True
+    pygame.quit()
+
+
+def test_game_app_title_and_explore_controls() -> None:
+    app = GameApp(master_seed=1987, headless=True, start_on_title=True)
+    assert app.sound.muted is True
+
+    start_style = app.sound.style
+    app.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_t, unicode="t"))
+    assert app.sound.style != start_style
+    assert app.sound.current_track == "title"
+    app.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_t, unicode="t"))
+    assert app.sound.style == start_style
+
+    app.sound.stop_track()
+    app.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_s, unicode="s"))
+    assert app.sound.muted is False
+    app.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_s, unicode="s"))
+    assert app.sound.muted is True
+
+    app.handle_event(
+        pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN, unicode="\r")
+    )
+    app._sync_audio_track()
+    assert app.sound.current_track == "dungeon"
+
+    style_before = app.sound.style
+    app.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_t, unicode="t"))
+    assert app.sound.style != style_before
+    assert app.sound.current_track == "dungeon"
+
+    muted_before = app.sound.muted
+    app.sound.stop_track()
+    app.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_s, unicode="s"))
+    assert app.sound.muted is not muted_before
+    pygame.quit()
+
+
+def test_game_app_title_shows_distinct_style_and_sound_rows() -> None:
+    app = GameApp(master_seed=1987, headless=True, start_on_title=True)
+    font = _FontSpy(app.font_sm)
+    app.font_sm = font
+    screen = _RecordingSurface()
+    app.screen = screen
+    app._render_title_screen()
+
+    rects: dict[str, pygame.Rect] = {}
+    for source_id, rect in screen.records:
+        text = font.by_id.get(source_id)
+        if text and text.startswith("[T] MUSIC STYLE:"):
+            rects["T"] = rect
+        elif text and text.startswith("[S] SOUND:"):
+            rects["S"] = rect
+
+    assert "T" in rects and "S" in rects, "title must render both [T] and [S] control rows"
+    border = pygame.Rect(24, 20, 640 - 48, 360 - 40)
+    for rect in rects.values():
+        assert border.contains(rect), "control rows must stay inside the title border"
+    assert not rects["T"].colliderect(rects["S"]), "control rows must not overlap"
+    pygame.quit()
+
+
+def test_game_app_fire_plays_spell_cast(monkeypatch) -> None:
+    from src.systems.combat_sim import SimEvents
+
+    app = GameApp(master_seed=1987, headless=True)
+    app.mode = "EXPLORE"
+    played = _record_sfx(monkeypatch, app)
+    _explore_step(app, monkeypatch, SimEvents(fired=True))
+    assert "spell_cast" in played
+    pygame.quit()
+
+
+def test_game_app_effect_cast_plays_spell_cast(monkeypatch) -> None:
+    app = GameApp(master_seed=1987, headless=True)
+    played = _record_sfx(monkeypatch, app)
+    app.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_x, unicode="x"))
+    assert played == ["spell_cast"]
+    pygame.quit()
+
+
+def test_game_app_pickups_play_pickup_item(monkeypatch) -> None:
+    from src.systems.combat_sim import SimEvents
+
+    app = GameApp(master_seed=1987, headless=True)
+    app.mode = "EXPLORE"
+    played = _record_sfx(monkeypatch, app)
+    _explore_step(app, monkeypatch, SimEvents(energy_gained=5.0, runes_collected=["RED"]))
+    assert played.count("pickup_item") == 2
+    pygame.quit()
+
+
+def test_game_app_glyph_activation_plays_glyph_activate(monkeypatch) -> None:
+    app = GameApp(master_seed=1987, headless=True)
+    room = app.current_level.rooms[app.player.room_coord]
+    assert room.glyphs, "spawn room should hold glyphs"
+    glyph = room.glyphs[0]
+    app.player.x = glyph.x
+    app.player.y = glyph.y
+    played = _record_sfx(monkeypatch, app)
+    app.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_e, unicode="e"))
+    assert "glyph_activate" in played
+    pygame.quit()
+
+
+def test_game_app_nonlethal_hit_plays_hit_enemy(monkeypatch) -> None:
+    from src.core.dungeon_gen import Minion
+    from src.systems.combat_sim import SimEvents
+
+    app = GameApp(master_seed=1987, headless=True)
+    app.mode = "EXPLORE"
+    room = app.current_level.rooms[app.player.room_coord]
+    room.minions.clear()
+    minion = Minion(
+        minion_id=9001,
+        archetype="blob",
+        x=100.0,
+        y=100.0,
+        vx=0.0,
+        vy=0.0,
+        hp=50.0,
+        damage=0.0,
+        speed=0.0,
+    )
+    room.minions.append(minion)
+    app._refresh_hit_flash(room)
+    minion.hp -= 10.0
+
+    played = _record_sfx(monkeypatch, app)
+    _explore_step(app, monkeypatch, SimEvents())
+    assert "hit_enemy" in played
+    assert "enemy_defeat" not in played
+    pygame.quit()
+
+
+def test_game_app_minion_kill_plays_enemy_defeat_not_hit(monkeypatch) -> None:
+    from src.systems.combat_sim import SimEvents
+
+    app = GameApp(master_seed=1987, headless=True)
+    app.mode = "EXPLORE"
+    room = app.current_level.rooms[app.player.room_coord]
+    room.minions.clear()
+    app._refresh_hit_flash(room)
+
+    played = _record_sfx(monkeypatch, app)
+    _explore_step(app, monkeypatch, SimEvents(minions_killed=1))
+    assert "enemy_defeat" in played
+    assert "hit_enemy" not in played
+    pygame.quit()
+
+
+def test_game_app_nest_destruction_plays_enemy_defeat(monkeypatch) -> None:
+    from src.systems.combat_sim import SimEvents
+
+    app = GameApp(master_seed=1987, headless=True)
+    app.mode = "EXPLORE"
+    room = app.current_level.rooms[app.player.room_coord]
+    room.generators.clear()
+    app._refresh_hit_flash(room)
+
+    played = _record_sfx(monkeypatch, app)
+    _explore_step(app, monkeypatch, SimEvents(nests_destroyed=1))
+    assert "enemy_defeat" in played
+    pygame.quit()
+
+
+def test_game_app_player_damage_plays_player_hurt(monkeypatch) -> None:
+    from src.systems.combat_sim import SimEvents
+
+    app = GameApp(master_seed=1987, headless=True)
+    app.mode = "EXPLORE"
+    played = _record_sfx(monkeypatch, app)
+    _explore_step(app, monkeypatch, SimEvents(damage_taken=7.0))
+    assert "player_hurt" in played
+    pygame.quit()
+
+
+def _ritual_app(adjacent_only: bool, seed: int = 5):
+    import random
+
+    from src.core.dungeon_gen import Warlock
+    from src.systems.ritual_combat import RitualSession
+
+    app = GameApp(master_seed=1987, headless=True)
+    warlock = Warlock(
+        warlock_id=1,
+        name="Warlock Tier 2",
+        tier=2,
+        x=200.0,
+        y=160.0,
+        scramble_swaps=4,
+        ritual_duration=16.0,
+    )
+    session = RitualSession.start(warlock, random.Random(seed), adjacent_only=adjacent_only)
+    app.ritual = session
+    app.mode = "RITUAL"
+    return app, session
+
+
+def test_game_app_ritual_selection_plays_lock_then_swap(monkeypatch) -> None:
+    app, session = _ritual_app(adjacent_only=False)
+    session.slots = list("ABCDEFGH")
+    session.selected_index = None
+    session.cursor_index = 0
+    played = _record_sfx(monkeypatch, app)
+
+    app.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_e, unicode="e"))
+    assert played == ["ritual_lock"]
+
+    session.cursor_index = 1
+    app.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_e, unicode="e"))
+    assert played[-1] == "ritual_swap"
+    pygame.quit()
+
+
+def test_game_app_ritual_win_plays_ritual_win(monkeypatch) -> None:
+    app, _session = _ritual_app(adjacent_only=True)
+    played = _record_sfx(monkeypatch, app)
+    app._resolve_ritual_win()
+    assert "ritual_win" in played
+    pygame.quit()
+
+
+def test_game_app_ritual_loss_plays_ritual_lose(monkeypatch) -> None:
+    app, session = _ritual_app(adjacent_only=True)
+    session.slots = list("ABCDEFGH")
+    session.time_remaining = 0.0
+    played = _record_sfx(monkeypatch, app)
+    app.step(1.0 / 60.0)
+    assert "ritual_lose" in played
+    pygame.quit()
+
+
+def test_karplus_strong_deterministic_periodic_and_palm_muted() -> None:
+    import math
+
+    from src.render import sound_fx
+
+    sample_rate = 8000
+    freq = 220.0
+    duration = 0.25
+    first = sound_fx._karplus_strong(freq, duration, sample_rate, seed=3)
+    again = sound_fx._karplus_strong(freq, duration, sample_rate, seed=3)
+    assert first == again, "Karplus-Strong must be deterministic"
+    assert len(first) == int(duration * sample_rate)
+    assert all(isinstance(value, int) for value in first)
+    assert any(value != 0 for value in first)
+
+    segment = first[len(first) // 4 : 3 * len(first) // 4]
+    lag = round(sample_rate / freq)
+    mean = sum(segment) / len(segment)
+    centred = [value - mean for value in segment]
+    numerator = sum(centred[i] * centred[i + lag] for i in range(len(centred) - lag))
+    energy_a = sum(value * value for value in centred)
+    energy_b = sum(centred[i + lag] ** 2 for i in range(len(centred) - lag))
+    correlation = numerator / math.sqrt(energy_a * energy_b)
+    assert correlation > 0.6, f"plucked string should ring at its period, got {correlation:.3f}"
+
+    def tail_rms(samples: list[int]) -> float:
+        tail = samples[int(len(samples) * 0.75) :]
+        return math.sqrt(sum(value * value for value in tail) / len(tail))
+
+    sustained = sound_fx._karplus_strong(freq, duration, sample_rate, seed=5)
+    muted = sound_fx._karplus_strong(freq, duration, sample_rate, seed=5, muted=True)
+    assert tail_rms(muted) < tail_rms(sustained), "palm-muted tail must decay faster"
+
+
+def test_cabinet_lpf_and_tube_overdrive() -> None:
+    import math
+
+    from src.render import sound_fx
+
+    sample_rate = 8000
+    tone = sound_fx._tone([440.0], 0.2, sample_rate, "saw", volume=0.6)
+
+    def mean_abs_diff(samples: list[int]) -> float:
+        return sum(abs(samples[i] - samples[i - 1]) for i in range(1, len(samples))) / (
+            len(samples) - 1
+        )
+
+    def crest_factor(samples: list[int]) -> float:
+        rms = math.sqrt(sum(value * value for value in samples) / len(samples))
+        return max(abs(value) for value in samples) / rms
+
+    filtered = sound_fx._cabinet_lpf(tone, sample_rate, cutoff_hz=800.0)
+    assert filtered == sound_fx._cabinet_lpf(tone, sample_rate, cutoff_hz=800.0)
+    assert mean_abs_diff(filtered) < mean_abs_diff(tone), "cabinet LPF must remove highs"
+    clamped = sound_fx._cabinet_lpf(tone, sample_rate, cutoff_hz=1e6)
+    assert clamped == sound_fx._cabinet_lpf(tone, sample_rate, cutoff_hz=0.45 * sample_rate)
+
+    driven = sound_fx._tube_overdrive(tone, drive=3.0)
+    assert driven == sound_fx._tube_overdrive(tone, drive=3.0)
+    assert all(-32768 <= value <= 32767 for value in driven)
+    assert crest_factor(driven) < crest_factor(tone), "valve gain must shave peaks"
+
+
+def test_electric_guitar_and_bass_low_band() -> None:
+    import math
+
+    from src.render import sound_fx
+
+    sample_rate = 8000
+    duration = 0.25
+    note = 45
+
+    guitar = sound_fx._electric_guitar([note], duration, sample_rate, seed=2)
+    guitar_again = sound_fx._electric_guitar([note], duration, sample_rate, seed=2)
+    bass = sound_fx._electric_bass([note], duration, sample_rate, seed=2)
+    bass_again = sound_fx._electric_bass([note], duration, sample_rate, seed=2)
+
+    assert guitar == guitar_again and bass == bass_again, "voices must be deterministic"
+    assert guitar and bass, "voices must render audio"
+    assert all(isinstance(value, int) for value in guitar + bass)
+    assert len(guitar) == len(bass) == int(duration * sample_rate)
+
+    def rms(samples: list[int]) -> float:
+        return math.sqrt(sum(value * value for value in samples) / len(samples))
+
+    def low_band_ratio(samples: list[int]) -> float:
+        low = sound_fx._cabinet_lpf(samples, sample_rate, cutoff_hz=220.0)
+        return rms(low) / (rms(samples) or 1.0)
+
+    assert low_band_ratio(bass) > low_band_ratio(guitar), (
+        "bass must carry more low-band energy than guitar at the same note"
+    )
+
+
+def test_metal_drums_voice_events_and_determinism(monkeypatch) -> None:
+    from src.render import sound_fx
+
+    sample_rate = 8000
+    beat = 60.0 / sound_fx.METAL_TEMPOS["ritual"]
+    beats = sound_fx.METAL_BEATS_PER_BAR * 4
+    steps = beats * 4
+
+    calls = {"kick": 0, "snare": 0, "hat": 0}
+    originals = {
+        name: getattr(sound_fx, name)
+        for name in ("_metal_kick", "_metal_snare", "_metal_hat")
+    }
+
+    def wrap(name, key):
+        def wrapper(*args, **kwargs):
+            calls[key] += 1
+            return originals[name](*args, **kwargs)
+
+        return wrapper
+
+    monkeypatch.setattr(sound_fx, "_metal_kick", wrap("_metal_kick", "kick"))
+    monkeypatch.setattr(sound_fx, "_metal_snare", wrap("_metal_snare", "snare"))
+    monkeypatch.setattr(sound_fx, "_metal_hat", wrap("_metal_hat", "hat"))
+
+    plain = sound_fx._metal_drums(beats, beat, sample_rate, fill=False, seed=13)
+    plain_calls = dict(calls)
+    again = sound_fx._metal_drums(beats, beat, sample_rate, fill=False, seed=13)
+    assert plain == again, "metal drums must be deterministic"
+    assert calls["kick"] == 2 * plain_calls["kick"]
+    assert calls["snare"] == 2 * plain_calls["snare"]
+    assert calls["hat"] == 2 * plain_calls["hat"]
+
+    assert plain_calls["hat"] == steps, "hi-hat on every sixteenth"
+    assert plain_calls["kick"] == steps // 2, "kick on every eighth"
+    assert plain_calls["snare"] == steps // 8, "snare on the backbeat"
+    assert any(value != 0 for value in plain)
+
+    calls.update(kick=0, snare=0, hat=0)
+    filled = sound_fx._metal_drums(beats, beat, sample_rate, fill=True, seed=13)
+    assert calls["snare"] > plain_calls["snare"], "fill must add snare/tom hits"
+    assert calls["kick"] == plain_calls["kick"] and calls["hat"] == plain_calls["hat"]
+    assert len(filled) == len(plain)
+
+    sixteenth = int(beat * 0.25 * sample_rate)
+    starts: list[int] = []
+    original_overlay = sound_fx._overlay
+
+    def spy(dst, start, src):
+        starts.append(start)
+        return original_overlay(dst, start, src)
+
+    monkeypatch.setattr(sound_fx, "_overlay", spy)
+    sound_fx._metal_drums(beats, beat, sample_rate, fill=True, seed=13)
+    monkeypatch.setattr(sound_fx, "_overlay", original_overlay)
+    assert sixteenth in set(starts)
+    assert len(set(starts)) == steps, "four bars need a full sixteenth grid"
+
+
+def test_karplus_cabinet_presence_and_tube_shaping() -> None:
+    import math
+
+    from src.render import sound_fx
+
+    sample_rate = 8000
+    freq = 220.0
+    duration = 0.2
+
+    first = sound_fx._karplus_strong(freq, duration, sample_rate, seed=3)
+    again = sound_fx._karplus_strong(freq, duration, sample_rate, seed=3)
+    assert first == again, "Karplus-Strong must be deterministic"
+
+    segment = first[len(first) // 4 : 3 * len(first) // 4]
+    lag = round(sample_rate / freq)
+    mean = sum(segment) / len(segment)
+    centred = [value - mean for value in segment]
+    numerator = sum(centred[i] * centred[i + lag] for i in range(len(centred) - lag))
+    energy_a = sum(value * value for value in centred)
+    energy_b = sum(centred[i + lag] ** 2 for i in range(len(centred) - lag))
+    correlation = numerator / math.sqrt(energy_a * energy_b)
+    assert correlation > 0.5, f"plucked string must ring at its period, got {correlation:.3f}"
+
+    def mean_abs_diff(samples: list[int]) -> float:
+        return sum(abs(samples[i] - samples[i - 1]) for i in range(1, len(samples))) / (
+            len(samples) - 1
+        )
+
+    def crest_factor(samples: list[int]) -> float:
+        rms = math.sqrt(sum(value * value for value in samples) / len(samples))
+        return max(abs(value) for value in samples) / rms
+
+    high_tone = sound_fx._tone([1800.0, 2400.0], 0.2, sample_rate, "saw", volume=0.6)
+    cabinet = sound_fx._cabinet_lpf(high_tone, sample_rate, cutoff_hz=800.0)
+    assert cabinet == sound_fx._cabinet_lpf(high_tone, sample_rate, cutoff_hz=800.0)
+    assert mean_abs_diff(cabinet) < mean_abs_diff(high_tone), (
+        "cabinet low-pass must attenuate high-frequency content"
+    )
+
+    driven = sound_fx._tube_overdrive(high_tone, drive=3.0)
+    assert driven == sound_fx._tube_overdrive(high_tone, drive=3.0)
+    assert crest_factor(driven) < crest_factor(high_tone), (
+        "valve gain must compress peaks"
+    )
+
+    def tail_rms(samples: list[int]) -> float:
+        tail = samples[int(len(samples) * 0.75) :]
+        return math.sqrt(sum(value * value for value in tail) / len(tail))
+
+    sustained = sound_fx._karplus_strong(freq, duration, sample_rate, seed=5)
+    muted = sound_fx._karplus_strong(
+        freq, duration, sample_rate, seed=5, muted=True
+    )
+    assert tail_rms(muted) < tail_rms(sustained), "palm-mute must decay faster"
+
+
+def test_goldberg_32_bar_tracks_title_dungeon_ritual() -> None:
+    import hashlib
+    import itertools
+
+    from src.render import sound_fx
+
+    rate = 8000
+    for track in sound_fx.TRACKS:
+        samples = sound_fx.synth_track("metal", track, rate)
+        expected = int(
+            sound_fx.METAL_BARS
+            * sound_fx.METAL_BEATS_PER_BAR
+            * (60 / sound_fx.METAL_TEMPOS[track])
+            * rate
+        )
+        assert len(samples) == expected, f"{track} must render exactly 32 bars"
+
+        offsets = sound_fx.metal_section_offsets(
+            rate, sound_fx.METAL_TEMPOS[track]
+        )
+        assert len(offsets) == 4
+        assert offsets[0] == 0
+        assert all(a < b for a, b in itertools.pairwise(offsets))
+        bounds = offsets + [len(samples)]
+        hashes = [
+            hashlib.sha1(samples[bounds[i] : bounds[i + 1]].tobytes()).hexdigest()
+            for i in range(4)
+        ]
+        assert len(set(hashes)) == 4, f"{track} sections must be distinct"
+
+    title = sound_fx.goldberg_arrangement("title")
+    for section in sound_fx.METAL_SECTIONS:
+        assert list(title[section]["bass"]) == list(sound_fx.GOLDBERG_ARIA_BASS), (
+            "title must carry the Aria ground bass in every section"
+        )
+
+    ritual = sound_fx.goldberg_arrangement("ritual")
+    for section in sound_fx.METAL_SECTIONS:
+        assert ritual[section]["twin"] is True
+        assert len(set(ritual[section]["leads"])) >= 12, (
+            "ritual twin leads need a fast scalar run of distinct pitches"
+        )
+
+    dungeon = sound_fx.goldberg_arrangement("dungeon")
+    for section in sound_fx.METAL_SECTIONS:
+        leads = dungeon[section]["leads"]
+        assert len(set(leads)) >= 8, "dungeon needs scalar sixteenth-run pitch variety"
+        steps = [abs(b - a) for a, b in itertools.pairwise(leads)]
+        assert sum(1 for step in steps if step <= 2) >= len(steps) * 0.75, (
+            "dungeon leads must move mostly by step for sixteenth-note density"
+        )
+
+
+def test_metal_sound_manager_dummy_audio_safe() -> None:
+    from src.render import sound_fx
+
+    pygame.mixer.quit()
+    manager = sound_fx.SoundFX(style="metal")
+    manager.init()
+    try:
+        assert manager.enabled is True
+        manager.play_sfx("spell_cast")
+        manager.play_sfx("ritual_win")
+
+        short = sound_fx.synth_track("metal", "title", 8000)[:2000]
+        sound = manager._to_sound(short)
+        assert sound.get_length() > 0.0
+    finally:
+        pygame.mixer.quit()
+
+
+def test_metal_snare_has_late_room_tail() -> None:
+    import math
+
+    from src.render import sound_fx
+
+    sample_rate = 8000
+    snare = sound_fx._metal_snare(sample_rate, seed=7)
+    assert len(snare) >= int(0.20 * sample_rate), "snare must extend past the body"
+    assert snare == sound_fx._metal_snare(sample_rate, seed=7), (
+        "snare must be deterministic by seed"
+    )
+
+    window = snare[int(0.08 * sample_rate) : int(0.14 * sample_rate)]
+    rms = math.sqrt(sum(value * value for value in window) / len(window))
+    assert rms > 50.0, "metal snare must carry a room tail past 60 ms"
+
+
+def test_metal_section_palm_mute_and_clean_arpeggio_keywords(monkeypatch) -> None:
+    from src.render import sound_fx
+
+    sample_rate = 8000
+    beat = 60.0 / sound_fx.METAL_TEMPOS["title"]
+    roots = [38, 38, 41, 43] * 4
+    leads = [74, 76, 77, 79, 81, 79, 77, 76] * 4
+
+    palms: list[bool] = []
+    arps: list[list[float]] = []
+
+    def cheap_power(root, duration, sr, drive=1.8, *, palm_muted=False):
+        palms.append(palm_muted)
+        return [0]
+
+    def cheap_arp(bar_roots, beat_, sr, **kwargs):
+        arps.append(list(bar_roots))
+        return [0]
+
+    def cheap(*args, **kwargs):
+        return [0]
+
+    for name in (
+        "_detuned_lead",
+        "_slide_lead",
+        "_counter_melody",
+        "_gallop_bass",
+        "_chord_rhythm",
+        "_metal_drums",
+    ):
+        monkeypatch.setattr(sound_fx, name, cheap)
+    monkeypatch.setattr(sound_fx, "_power_chord", cheap_power)
+    monkeypatch.setattr(sound_fx, "_arpeggio", cheap_arp)
+
+    for section in sound_fx.METAL_SECTIONS:
+        palms.clear()
+        arps.clear()
+        sound_fx._metal_section(
+            section,
+            roots,
+            leads,
+            beat,
+            sample_rate,
+            1.8,
+            palm_mute=True,
+            clean_arpeggio=True,
+        )
+        assert palms and all(palms), f"{section} power chords must all be palm-muted"
+        assert len(arps) == 1 and arps[0] == roots[:: sound_fx.METAL_BEATS_PER_BAR], (
+            f"{section} must mix exactly one clean arpeggio over the bar roots"
+        )
+
+    palms.clear()
+    sound_fx._metal_section("A", roots, leads, beat, sample_rate, 1.8)
+    assert palms and all(palms), "legacy section A must stay palm-muted by default"
+    palms.clear()
+    sound_fx._metal_section("B", roots, leads, beat, sample_rate, 1.8)
+    assert palms and not any(palms), "legacy non-A sections must stay open"
+
+
+def test_metal_32bar_wires_palm_mute_and_clean_arpeggio(monkeypatch) -> None:
+    from src.render import sound_fx
+
+    records: list[tuple[str, object, object]] = []
+
+    def cheap_section(section, roots, leads, beat, sample_rate, drive, **kwargs):
+        records.append(
+            (section, kwargs.get("palm_mute"), kwargs.get("clean_arpeggio"))
+        )
+        return [0] * 8
+
+    monkeypatch.setattr(sound_fx, "_metal_section", cheap_section)
+
+    for track, palm, clean in (
+        ("title", False, True),
+        ("dungeon", True, False),
+    ):
+        records.clear()
+        arrangement = sound_fx.goldberg_arrangement(track)
+        sound_fx._metal_32bar(track, arrangement, 1.8, 8000)
+        assert [row[0] for row in records] == list(sound_fx.METAL_SECTIONS)
+        assert all(row[1] is palm for row in records), (
+            f"{track} palm_mute must apply to every section"
+        )
+        assert all(row[2] is clean for row in records), (
+            f"{track} clean_arpeggio must apply to every section"
+        )
+
+
+def test_tone_decay_lowers_tail_rms_and_zero_is_unchanged() -> None:
+    import math
+
+    from src.render import sound_fx
+
+    def tail_rms(samples: list[int]) -> float:
+        tail = samples[int(len(samples) * 0.75) :]
+        return math.sqrt(sum(value * value for value in tail) / len(tail))
+
+    freqs = [sound_fx._hz(69)]
+    plain = sound_fx._tone(freqs, 0.25, 8000)
+    explicit_zero = sound_fx._tone(freqs, 0.25, 8000, decay=0.0)
+    decayed = sound_fx._tone(freqs, 0.25, 8000, decay=0.12)
+
+    assert plain == explicit_zero, "default and explicit decay=0 must be byte-identical"
+    assert tail_rms(decayed) < tail_rms(plain), "decay must lower the tail RMS"
+
+
+def test_harpsichord_uses_two_narrow_pulses_with_decay(monkeypatch) -> None:
+    from src.render import sound_fx
+
+    calls: list[dict] = []
+    original = sound_fx._tone
+
+    def spy(freqs, duration, sample_rate, **kwargs):
+        calls.append(kwargs)
+        return original(freqs, duration, sample_rate, **kwargs)
+
+    monkeypatch.setattr(sound_fx, "_tone", spy)
+    first = sound_fx._harpsichord([69], 0.25, 8000)
+    monkeypatch.setattr(sound_fx, "_tone", original)
+    second = sound_fx._harpsichord([69], 0.25, 8000)
+
+    pulse = [c for c in calls if c.get("waveform") == "pulse"]
+    assert len(pulse) == 2
+    assert [c.get("duty") for c in pulse] == [0.125, 0.25]
+    assert all(c.get("decay", 0.0) > 0 for c in pulse)
+    assert first == second, "harpsichord must be deterministic"
+
+
+def test_triangle_bass_one_triangle_per_aria_note(monkeypatch) -> None:
+    import math
+
+    from src.render import sound_fx
+
+    calls: list[dict] = []
+    original = sound_fx._tone
+
+    def spy(freqs, duration, sample_rate, **kwargs):
+        calls.append({"freqs": list(freqs), **kwargs})
+        return original(freqs, duration, sample_rate, **kwargs)
+
+    monkeypatch.setattr(sound_fx, "_tone", spy)
+    sound_fx._triangle_bass(list(sound_fx.GOLDBERG_ARIA_BASS), 60 / 150, 8000)
+    monkeypatch.setattr(sound_fx, "_tone", original)
+
+    assert len(calls) == len(sound_fx.GOLDBERG_ARIA_BASS) == 8
+    assert all(c.get("waveform") == "triangle" for c in calls)
+    assert not any(c.get("waveform") == "pulse" for c in calls)
+    recovered = [round(69 + 12 * math.log2(c["freqs"][0] / 440.0)) for c in calls]
+    assert recovered == list(sound_fx.GOLDBERG_ARIA_BASS)
+
+
+def test_chiptune_section_dual_pulse_triangle_and_decay(monkeypatch) -> None:
+    from src.render import sound_fx
+
+    beat = 60.0 / sound_fx.CHIPTUNE_TEMPOS["title"]
+    calls: list[dict] = []
+    original_tone = sound_fx._tone
+
+    def spy(freqs, duration, sample_rate, **kwargs):
+        calls.append(kwargs)
+        return original_tone(freqs, duration, sample_rate, **kwargs)
+
+    monkeypatch.setattr(sound_fx, "_tone", spy)
+    try:
+        audio = sound_fx._chiptune_section(
+            "A",
+            sound_fx.goldberg_arrangement("title")["A"],
+            beat,
+            8000,
+            track="title",
+            seed=1,
+        )
+    finally:
+        monkeypatch.setattr(sound_fx, "_tone", original_tone)
+
+    assert audio
+    pulses = [c for c in calls if c.get("waveform", "pulse") == "pulse"]
+    triangles = [c for c in calls if c.get("waveform") == "triangle"]
+
+    assert {c.get("duty") for c in pulses} == {0.125, 0.25}
+    assert all(c.get("decay", 0.0) > 0 for c in pulses)
+    assert triangles
+    assert all(c.get("decay", 0.0) == 0 for c in triangles)
+    assert not any(c.get("duty", 0.5) == 0.5 for c in pulses)
+
+
+def test_chiptune_sound_manager_dummy_audio_safe() -> None:
+    from src.render import sound_fx
+
+    pygame.mixer.quit()
+    manager = sound_fx.SoundFX(style="chiptune")
+    manager.init()
+    try:
+        assert manager.enabled is True
+        manager.play_sfx("spell_cast")
+        manager.play_sfx("ritual_win")
+
+        short = sound_fx.synth_track("chiptune", "title", 8000)[:2000]
+        sound = manager._to_sound(short)
+        assert sound.get_length() > 0.0
+    finally:
+        pygame.mixer.quit()
+
+
+def test_both_styles_32bar_goldberg_score(monkeypatch) -> None:
+    from src.render import sound_fx
+
+    chip_records: list[tuple[str, dict]] = []
+    metal_records: list[tuple[str, list, list, object, object]] = []
+
+    def cheap_chip(section, data, beat, sample_rate, *, track, seed):
+        chip_records.append((section, data))
+        return [0] * 16
+
+    def cheap_metal(section, roots, leads, beat, sample_rate, drive, **kwargs):
+        metal_records.append(
+            (
+                section,
+                list(roots),
+                list(leads),
+                kwargs.get("bass_notes"),
+                kwargs.get("twin_lead"),
+            )
+        )
+        return [0] * 8
+
+    monkeypatch.setattr(sound_fx, "_chiptune_section", cheap_chip)
+    monkeypatch.setattr(sound_fx, "_metal_section", cheap_metal)
+
+    for track in sound_fx.TRACKS:
+        arrangement = sound_fx.goldberg_arrangement(track)
+
+        chip_records.clear()
+        sound_fx._chiptune_32bar(track, 8000)
+        assert [row[0] for row in chip_records] == list(sound_fx.SONG_SECTIONS)
+        for section, data in chip_records:
+            expected = arrangement[section]
+            assert list(data["bass"]) == list(expected["bass"])
+            assert list(data["leads"]) == list(expected["leads"])
+            assert bool(data["twin"]) is bool(expected["twin"])
+
+        metal_records.clear()
+        sound_fx._metal_32bar(track, arrangement, 1.8, 8000)
+        assert [row[0] for row in metal_records] == list(sound_fx.METAL_SECTIONS)
+        for section, roots, leads, bass_notes, twin in metal_records:
+            expected = arrangement[section]
+            assert roots == list(expected["roots"])
+            assert leads == list(expected["leads"])
+            assert bool(twin) is bool(expected["twin"])
+            if track == "title":
+                assert list(bass_notes) == list(sound_fx.GOLDBERG_ARIA_BASS)
+            else:
+                assert bass_notes is None
+
+    title = sound_fx.goldberg_arrangement("title")
+    for section in sound_fx.SONG_SECTIONS:
+        assert list(title[section]["bass"]) == list(sound_fx.GOLDBERG_ARIA_BASS), (
+            "title must carry the Aria ground bass in every section"
+        )
+
+    dungeon = sound_fx.goldberg_arrangement("dungeon")
+    for section in sound_fx.SONG_SECTIONS:
+        leads = dungeon[section]["leads"]
+        assert len(leads) >= 64, "dungeon needs sixteenth-density lead runs"
+        assert len(set(leads)) >= 8, "dungeon needs scalar pitch variety"
+
+    ritual = sound_fx.goldberg_arrangement("ritual")
+    for section in sound_fx.SONG_SECTIONS:
+        assert ritual[section]["twin"] is True
+        assert len(set(ritual[section]["leads"])) >= 12, (
+            "ritual twin leads need a fast scalar run of distinct pitches"
+        )

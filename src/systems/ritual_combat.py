@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import itertools
 import random
 from dataclasses import dataclass
 
@@ -17,6 +18,24 @@ RUNE_POOL: tuple[RuneType, ...] = ("RED", "BLUE", "GREEN", "GOLD")
 
 RITUAL_MODE_NORMAL = "normal"
 RITUAL_MODE_EASY = "easy"
+
+SCRAMBLE_MIN_SWAPS: int = 4
+SCRAMBLE_MIN_DISTANCE: int = 4
+SCRAMBLE_MAX_ATTEMPTS: int = 256
+
+
+def _has_adjacent_duplicate(letters: list[str]) -> bool:
+    """True if any two neighbouring letters are equal."""
+    return any(a == b for a, b in itertools.pairwise(letters))
+
+
+def _scramble_word(word: str, swaps: int, rng: random.Random) -> list[str]:
+    """Return `word`'s letters after exactly `swaps` random two-index swaps."""
+    letters = list(word)
+    for _ in range(swaps):
+        i, j = rng.sample(range(len(letters)), 2)
+        letters[i], letters[j] = letters[j], letters[i]
+    return letters
 
 
 def normalize_ritual_mode(mode: str | None) -> str:
@@ -48,13 +67,14 @@ class RitualSession:
         *,
         adjacent_only: bool = False,
     ) -> RitualSession:
-        letters = list(TARGET_WORD)
-        swaps = max(2, warlock.scramble_swaps)
-        for _ in range(swaps):
-            i, j = rng.sample(range(len(letters)), 2)
-            letters[i], letters[j] = letters[j], letters[i]
-        if "".join(letters) == TARGET_WORD:
-            letters[0], letters[1] = letters[1], letters[0]
+        letters = list(reversed(TARGET_WORD))
+        swaps = max(SCRAMBLE_MIN_SWAPS, warlock.scramble_swaps)
+        for _ in range(SCRAMBLE_MAX_ATTEMPTS):
+            candidate = _scramble_word(TARGET_WORD, swaps, rng)
+            distance = sum(a != b for a, b in zip(candidate, TARGET_WORD))
+            if not _has_adjacent_duplicate(candidate) and distance >= SCRAMBLE_MIN_DISTANCE:
+                letters = candidate
+                break
 
         return cls(
             warlock=warlock,

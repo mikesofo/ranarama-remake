@@ -62,19 +62,51 @@ _HERALDIC_COLORS: dict[str, tuple[tuple[int, int, int], tuple[int, int, int]]] =
 AMBIENT_INDIGO: tuple[int, int, int] = (24, 18, 48)
 AMBIENT_MAX_ALPHA: int = 150
 LIGHT_WARM: tuple[int, int, int] = (255, 168, 72)
+PLAYER_LIGHT_DIM: float = 0.55  # 45% reduction in added RGB peak
+LIGHT_WARM_PLAYER: tuple[int, int, int] = (140, 92, 40)  # round(LIGHT_WARM * 0.55)
+# Enemy halo: a dimmer, smaller pool for Warlocks/minions (≈35% of the warm pool).
+LIGHT_WARM_ENEMY: tuple[int, int, int] = (89, 59, 25)
 LIGHT_POOL_RADII: dict[str, int] = {
     "player": 36,
     "sconce": 22,
     "brazier": 30,
     "glyph": 20,
     "projectile": 16,
+    "enemy": 13,
 }
 
+# Shared dungeon scale for Mervyn's overworld sprite (consumed by game_app).
+MERVYN_DUNGEON_SCALE: float = 0.82
+# Upward offset of Mervyn's personal light pool so it sits on torso/head
+# rather than his feet (consumed by game_app).
+MERVYN_LIGHT_RAISE_PX: int = 11
+
+
+def lowest_opaque_row(surface: pygame.Surface) -> int:
+    """Bottom-most 0-based row with any alpha > 0; -1 when fully transparent."""
+    for y in range(surface.get_height() - 1, -1, -1):
+        for x in range(surface.get_width()):
+            if surface.get_at((x, y)).a > 0:
+                return y
+    return -1
+
 # Ritual duel geometry in absolute 640x360 screen coordinates.
-RITUAL_MERVYN_HAND: tuple[int, int] = (188, 150)
-RITUAL_WARLOCK_STAFF: tuple[int, int] = (452, 148)
-RITUAL_CLASH_BASE: tuple[int, int] = (320, 149)
-RITUAL_BEAM_RECT: pygame.Rect = pygame.Rect(40, 88, 560, 128)
+RITUAL_MERVYN_HAND: tuple[int, int] = (182, 196)
+RITUAL_WARLOCK_STAFF: tuple[int, int] = (456, 196)
+RITUAL_CLASH_BASE: tuple[int, int] = (320, 196)
+RITUAL_BEAM_RECT: pygame.Rect = pygame.Rect(40, 136, 560, 128)
+# Four wall niches that light the duel chamber; braziers sit centred inside them.
+RITUAL_NICHE_XS: tuple[int, ...] = (96, 224, 416, 544)
+RITUAL_NICHE_CY: int = 195
+# The two inner niches are raised above the bolt spine so their braziers clear it.
+RITUAL_NICHE_INNER_XS: tuple[int, ...] = (224, 416)
+RITUAL_NICHE_INNER_CY: int = 132
+
+
+def ritual_niche_cy(x: int) -> int:
+    """Vertical centre of the wall niche that holds the brazier at ``x``."""
+    return RITUAL_NICHE_INNER_CY if x in RITUAL_NICHE_INNER_XS else RITUAL_NICHE_CY
+
 
 _RITUAL_TIER_COLORS: tuple[tuple[int, int, int], ...] = (
     (96, 232, 120),
@@ -132,43 +164,81 @@ _FROG_PLAYER_FRAMES: tuple[list[str], ...] = (
     _center_grid(_FROG_BODY[:-2] + ["." * 20, "." * 20]),
 )
 
-_WARLOCK_0 = [
-    "......KKKK......",
-    ".....KppppK.....",
-    "....KpPPPPpK....",
-    "....KpPKKPpK....",
-    "...KpPKRRKPpK...",
-    "...KpPKKKKPpK...",
-    "..KppPPPPPPppK..",
-    ".KppPPPPPPPPppK.",
-    ".KpYPPPPPPPPYpK.",
-    "KppPPPPPPPPPPppK",
-    "KppPPPPPPPPPPppK",
-    ".KKpPPPPPPPPpKK.",
-    "..KpPPPPPPPPpK..",
-    "..KppPPPPPPppK..",
-    "..KKKKKKKKKKKK..",
-    "................",
-]
+# A hooded dark sorcerer authored on a 24x24 source grid: a pointed cowl, a
+# recessed shadowed face with two glowing eyes, layered tier-tinted robe folds
+# widening to the hem, and a staff on the right rising to a crystal orb. Rows 0
+# and 23 and the outer columns stay transparent so the 1px hover shift and the
+# outline never clip the art.
+_WARLOCK_BASE: tuple[str, ...] = (
+    "........................",
+    "...........K............",
+    ".........KPPK...........",
+    "........KpPPPK..........",
+    ".......KPPPpPPK.........",
+    ".......KPPKDDKPPKCWC....",
+    ".......KPPKCKCKPKWWW....",
+    ".......KPPKDDDKPKCWC....",
+    "......KPPPpppPPPPKMD....",
+    ".....KPPpPHPPPpPPKMD....",
+    "....KPpPPPHPPpPPPKMD....",
+    "....KPPpPPPPPPpPPKMD....",
+    "...KPpPPPPHPpPPPPKMD....",
+    "...KPPpPPPPPPpPPPKMD....",
+    "..KPpPPPPPPpHPPPPKMD....",
+    "..KPPpPPHPpPPPPPPKMD....",
+    ".KPpPPPPPpPHPPPPPKMD....",
+    "..KPPpPPpPPpPHPpPKMD....",
+    "..KPpPPPPpPPpPPPpKMD....",
+    ".KPpPPpPPPpPPpHPpKMD....",
+    ".KpppppppppppppppKMD....",
+    "..KKKKKKKKKKKKKKK.......",
+    "........................",
+    "........................",
+)
 
-_WARLOCK_1 = [
-    "......KKKK......",
-    ".....KppppK.....",
-    "....KpPPPPpK....",
-    "....KpPKKPpK....",
-    "...KpPKYYKPpK...",
-    "...KpPKKKKPpK...",
-    "..KppPPPPPPppK..",
-    ".KppPPPPPPPPppK.",
-    "KppYPPPPPPPPYppK",
-    "KppPPPPPPPPPPppK",
-    ".KKpPPPPPPPPpKK.",
-    "..KpPPPPPPPPpK..",
-    "..KppPPPPPPppK..",
-    ".KppPPPPPPPPppK.",
-    ".KKKKKKKKKKKKKK.",
-    "................",
-]
+# How far each tier's primary robe colour is mixed toward white for the lit
+# fold highlights (the ``H`` grid cells). ``highlight = c + (255 - c) * mix``.
+WARLOCK_ROBE_HIGHLIGHT_MIX: float = 0.35
+
+# Source-grid pixel centre of the staff's crystal orb; used to anchor the
+# procedural pulse glow every frame.
+_WARLOCK_ORB_CENTER: tuple[int, int] = (18, 6)
+
+# Four frames: alternating eye colours (C/Y), a W glint under each eye, a
+# breathing robe-fold swap and a pulsing orb (varied size/alpha in render).
+_WARLOCK_EYES: tuple[tuple[str, str], ...] = (
+    ("C", "C"),
+    ("Y", "C"),
+    ("C", "Y"),
+    ("Y", "Y"),
+)
+_WARLOCK_FOLD_OVERRIDES: tuple[tuple[tuple[int, int, str], ...], ...] = (
+    (),
+    ((12, 6, "p"), (16, 9, "P")),
+    ((13, 11, "p"), (17, 8, "P")),
+    ((12, 9, "p"), (14, 6, "p")),
+)
+# Per-frame vertical hover (in source-grid rows); shared with the duel combatant
+# so the baked orb can be anchored on the beam despite the breathing offset.
+_WARLOCK_HOVER_OFFSETS: tuple[int, ...] = (0, -1, 0, 1)
+
+
+def _build_warlock_grids() -> tuple[tuple[str, ...], ...]:
+    """Build the four deterministic 24x24 warlock frames from ``_WARLOCK_BASE``."""
+    grids: list[tuple[str, ...]] = []
+    for idx, (left_eye, right_eye) in enumerate(_WARLOCK_EYES):
+        rows = [list(row) for row in _WARLOCK_BASE]
+        rows[6][11] = left_eye
+        rows[6][13] = right_eye
+        rows[7][11] = "W"
+        rows[7][13] = "W"
+        for row_idx, col_idx, char in _WARLOCK_FOLD_OVERRIDES[idx]:
+            rows[row_idx][col_idx] = char
+        grids.append(tuple("".join(row) for row in rows))
+    return tuple(grids)
+
+
+_WARLOCK_GRIDS: tuple[tuple[str, ...], ...] = _build_warlock_grids()
 
 _MINION_SKULL = [
     "....KKKKKKKK....",
@@ -298,6 +368,29 @@ def _draw_cracks(
         pygame.draw.line(surf, color, (x0, y0), (x1, y1))
 
 
+def _alcove_arch_contains(
+    x: int, y: int, x0: int, x1: int, y0: int, y1: int
+) -> bool:
+    """Return True when ``(x, y)`` lies inside an equilateral pointed Gothic arch.
+
+    The arch is a straight-sided body under two circular arcs that spring from
+    the side walls and meet at a cusp on the centre line.
+    """
+    if x < x0 or x > x1 or y < y0 or y > y1:
+        return False
+    span = max(1, x1 - x0)
+    spring_y = y0 + int(span * 0.866)
+    if spring_y > y1:
+        spring_y = max(y0, y1 - 1)
+    if y >= spring_y:
+        return True
+    mid = (x0 + x1) / 2.0
+    cx = float(x1) if x <= mid else float(x0)
+    dx = x - cx
+    dy = y - spring_y
+    return dx * dx + dy * dy <= span * span
+
+
 @dataclass(slots=True)
 class SpriteFactory:
     """Procedural pixel-art sprite generator and cache for Ranarama."""
@@ -395,6 +488,41 @@ class SpriteFactory:
             self._cache[key] = surf
         return self._cache[key]
 
+    def build_contact_shadow(self, w: int) -> pygame.Surface:
+        """A small, dark SRCALPHA ellipse sitting directly under an entity."""
+        w = max(4, int(w))
+        h = max(3, w // 2)
+        key = (f"contact_shadow_{w}", 1)
+        if key not in self._cache:
+            surf = pygame.Surface((w, h), flags=pygame.SRCALPHA)
+            pygame.draw.ellipse(surf, (0, 0, 0, 150), pygame.Rect(0, 0, w, h))
+            pygame.draw.ellipse(
+                surf,
+                (0, 0, 0, 190),
+                pygame.Rect(w // 5, h // 5, max(2, w * 3 // 5), max(2, h * 3 // 5)),
+            )
+            self._cache[key] = surf
+        return self._cache[key]
+
+    def build_cast_shadow(self, length: int, width: int) -> pygame.Surface:
+        """A soft, elongated SRCALPHA shadow fading to zero at both long ends."""
+        length = max(3, int(length))
+        width = max(2, int(width))
+        key = (f"cast_shadow_{length}x{width}", 1)
+        if key not in self._cache:
+            surf = pygame.Surface((length, width), flags=pygame.SRCALPHA)
+            surf.fill((0, 0, 0, 0))
+            span = max(1, length - 1)
+            for x in range(length):
+                along = math.sin(math.pi * x / span)
+                for y in range(width):
+                    across = math.sin(math.pi * (y + 0.5) / width)
+                    alpha = round(70 * along * (0.55 + 0.45 * across))
+                    if alpha > 0:
+                        surf.set_at((x, y), (0, 0, 0, alpha))
+            self._cache[key] = surf
+        return self._cache[key]
+
     def get_player_frames(
         self,
         facing: str = "S",
@@ -431,6 +559,33 @@ class SpriteFactory:
                 self._cache[key] = self._orient(base, facing)
             frames.append(self._cache[key])
         return frames
+
+    def get_mervyn_dungeon_frames(
+        self,
+        facing: str = "S",
+        moving: bool = False,
+        flashing: bool = False,
+        attacking: bool = False,
+    ) -> list[pygame.Surface]:
+        """Mervyn's dungeon frames scaled to ``MERVYN_DUNGEON_SCALE`` (0.82x)."""
+        facing = (facing or "S").upper()
+        if facing not in ("N", "S", "E", "W", "NE", "NW", "SE", "SW"):
+            facing = "S"
+        key = (
+            f"mervyn_dungeon_{facing}_{int(moving)}_{int(flashing)}_{int(attacking)}",
+            self.scale,
+        )
+        if key not in self._cache:
+            frames: list[pygame.Surface] = []
+            for frame in self.get_player_frames(facing, moving, flashing, attacking):
+                w, h = frame.get_size()
+                size = (
+                    max(1, round(w * MERVYN_DUNGEON_SCALE)),
+                    max(1, round(h * MERVYN_DUNGEON_SCALE)),
+                )
+                frames.append(pygame.transform.scale(frame, size))
+            self._cache[key] = frames
+        return self._cache[key]
 
     def _draw_cast_bolt(self, surf: pygame.Surface, idx: int, moving: bool) -> None:
         """Draw a south-facing arcane bolt on an entity surface (before orienting)."""
@@ -568,6 +723,12 @@ class SpriteFactory:
             ((248, 200, 48, 255), (156, 112, 24, 255)),
         ]
         primary, secondary = robe_colors[(max(1, tier) - 1) % len(robe_colors)]
+        highlight = tuple(
+            round(c + (255 - c) * WARLOCK_ROBE_HIGHLIGHT_MIX) for c in primary[:3]
+        ) + (primary[3],)
+        orb_sizes = (10, 13, 16, 13)
+        orb_alphas = (190, 220, 245, 220)
+        hover_offsets = _WARLOCK_HOVER_OFFSETS
         frames: list[pygame.Surface] = []
         for idx in range(4):
             key = (f"warlock_t{tier}_{idx}", self.scale)
@@ -575,18 +736,27 @@ class SpriteFactory:
                 pal = dict(PALETTE)
                 pal["P"] = primary
                 pal["p"] = secondary
-                grid = _WARLOCK_0 if idx % 2 == 0 else _WARLOCK_1
-                base = _render_ascii_grid(grid, pal, self.scale)
+                pal["H"] = highlight
+                base = _render_ascii_grid(
+                    list(_WARLOCK_GRIDS[idx]), pal, self.scale
+                )
                 w, h = base.get_size()
                 hover = pygame.Surface((w, h), flags=pygame.SRCALPHA)
-                hover.blit(base, (0, (0, -1, 0, 1)[idx] * max(1, self.scale)))
+                hover.blit(base, (0, hover_offsets[idx] * max(1, self.scale)))
                 glow = self._burst_surface(
-                    (9 + idx % 2) * self.scale,
-                    (primary[0], primary[1], primary[2], 190 + idx * 10),
+                    orb_sizes[idx] * self.scale,
+                    (primary[0], primary[1], primary[2], orb_alphas[idx]),
                 )
-                staff_x = int(13 * self.scale)
-                staff_y = int(9 * self.scale)
-                hover.blit(glow, glow.get_rect(center=(staff_x, staff_y)))
+                orb_x = _WARLOCK_ORB_CENTER[0] * self.scale
+                orb_y = _WARLOCK_ORB_CENTER[1] * self.scale
+                glow_rect = glow.get_rect(center=(orb_x, orb_y))
+                hover.blit(glow, glow_rect)
+                # A hot near-white core keeps the crystal reading as a bright
+                # focus even against dark dungeon tiles.
+                core_r = max(1, (2 + idx % 2) * max(1, self.scale))
+                pygame.draw.circle(
+                    hover, (255, 252, 240, 245), (orb_x, orb_y), core_r
+                )
                 self._cache[key] = self._finish_entity(hover)
             frames.append(self._cache[key])
         return frames
@@ -952,8 +1122,9 @@ class SpriteFactory:
         if key not in self._cache:
             surf = pygame.Surface((width, height), flags=pygame.SRCALPHA)
             surf.fill((0, 0, 0, 0))
+            denom = max(1, height - 1)
             for y in range(height):
-                alpha = int(110 * (1.0 - y / float(height)))
+                alpha = round(85 * (1.0 - y / float(denom)))
                 if alpha <= 0:
                     continue
                 pygame.draw.line(surf, (0, 0, 0, alpha), (0, y), (width - 1, y))
@@ -1491,16 +1662,23 @@ class SpriteFactory:
                 glass_phase = (ax // 80) % 4
                 alcove = self.build_alcove(alcove_w, alcove_h, glass_phase)
                 surf.blit(alcove, alcove.get_rect(midtop=(ax, int(h * 0.155))))
-            # Brazier niches: recessed arch with a warm ember bed for variance.
-            for bx in (96, 224, 416, 544):
-                niche = pygame.Rect(bx - 14, floor_y - 30, 28, 26)
-                pygame.draw.rect(surf, (10, 12, 18, 255), niche, border_radius=6)
-                pygame.draw.rect(surf, (46, 48, 58, 255), niche, 2, border_radius=6)
+            # Brazier niches: recessed arch enlarged to hold the 32x46 brazier
+            # fully inside, with a warm ember bed for variance. Inner niches are
+            # raised so their braziers clear the bolt spine.
+            for bx in RITUAL_NICHE_XS:
+                niche_cy = ritual_niche_cy(bx)
+                niche = pygame.Rect(bx - 20, niche_cy - 28, 40, 56)
+                pygame.draw.rect(surf, (10, 12, 18, 255), niche, border_radius=10)
+                pygame.draw.rect(surf, (46, 48, 58, 255), niche, 2, border_radius=10)
                 pygame.draw.rect(
-                    surf, (26, 20, 18, 255), pygame.Rect(niche.x + 4, niche.bottom - 7, 20, 5)
+                    surf,
+                    (26, 20, 18, 255),
+                    pygame.Rect(niche.centerx - 10, niche.bottom - 10, 20, 5),
                 )
-                pygame.draw.circle(surf, (232, 96, 32), (niche.centerx, niche.bottom - 6), 2)
-                pygame.draw.circle(surf, (250, 210, 90), (niche.centerx - 3, niche.bottom - 7), 1)
+                pygame.draw.circle(surf, (232, 96, 32), (niche.centerx, niche.bottom - 9), 2)
+                pygame.draw.circle(
+                    surf, (250, 210, 90), (niche.centerx - 3, niche.bottom - 10), 1
+                )
             # Floor flagstones.
             pygame.draw.rect(surf, (22, 24, 32, 255), pygame.Rect(0, floor_y, w, h - floor_y))
             for fy in range(floor_y, h, 26):
@@ -1844,33 +2022,62 @@ class SpriteFactory:
     def build_ritual_combatant(
         self, kind: str, tier: int, facing: str, frame: int
     ) -> pygame.Surface:
-        """A large (~3x) duel combatant: Mervyn's cast arm or the Warlock's staff."""
+        """A 90x96 duel combatant whose casting point sits on the beam anchor.
+
+        Mervyn wears a small pointed wizard hat and raises lit casting hands onto
+        ``RITUAL_MERVYN_HAND``; the Warlock is a hooded, layered-robe sorcerer
+        holding a wooden staff with a glowing gold tip on ``RITUAL_WARLOCK_STAFF``.
+        No long diagonal stick-lines are drawn, so every frame keeps clean alpha.
+        """
         idx = frame % 4
         key = (f"ritual_combatant_{kind}_{tier}_{facing}_{idx}", 1)
-        if key not in self._cache:
-            w, h = 90, 96
-            surf = pygame.Surface((w, h), flags=pygame.SRCALPHA)
-            if kind == "warlock":
-                frames = self.get_warlock_frames(tier)
-                base = pygame.transform.scale(frames[idx % len(frames)], (72, 72))
-                surf.blit(base, ((w - 72) // 2, h - 72))
-                tier_col = _RITUAL_TIER_COLORS[(max(1, tier) - 1) % len(_RITUAL_TIER_COLORS)]
-                # Staff reaching up-left toward the clash.
-                pygame.draw.line(surf, (92, 70, 120), (46, 48), (7, 4), 3)
-                pygame.draw.circle(surf, tier_col, (7, 4), 5)
-                pygame.draw.circle(surf, (255, 255, 255), (7, 4), 2)
-                pygame.draw.circle(surf, tier_col, (46 + idx * 2, 40), 2)
-            else:
-                frames = self.get_player_frames(facing=facing or "E")
-                base = pygame.transform.scale(frames[idx % len(frames)], (72, 72))
-                surf.blit(base, ((w - 72) // 2, h - 72))
-                # Outstretched casting arm reaching up-right toward the clash.
-                pygame.draw.line(surf, (72, 200, 120), (52, 42), (83, 2), 3)
-                pygame.draw.line(surf, (32, 136, 64), (52, 44), (83, 4), 1)
-                pygame.draw.circle(surf, (248, 216, 56), (83, 2), 3)
-                pygame.draw.circle(surf, (255, 255, 220), (83, 2), 1)
-                pygame.draw.circle(surf, (120, 255, 160, 160), (52 + idx * 2, 38), 1)
-            self._cache[key] = surf
+        if key in self._cache:
+            return self._cache[key]
+
+        w, h = 90, 96
+        surf = pygame.Surface((w, h), flags=pygame.SRCALPHA)
+        glow_sizes = (12, 15, 18, 15)
+        if kind == "warlock":
+            frames = self.get_warlock_frames(tier)
+            base = pygame.transform.scale(frames[idx % len(frames)], (72, 72))
+            # Face left: mirror the built-in frame so its single real staff is on
+            # the left. The baked orb then sits on the mirrored beam anchor.
+            sprite = pygame.transform.flip(base, True, False)
+            # Anchor the baked orb on RITUAL_WARLOCK_STAFF (local 11,48), deriving
+            # the blit offset from the source-grid orb centre and this frame's
+            # hover shift instead of hard-coding the sprite's staff pixels.
+            grid_side = len(_WARLOCK_BASE[0]) * self.scale + 2  # +1px outline each side
+            fit = 72 / grid_side
+            orb_src_x = 1 + (_WARLOCK_ORB_CENTER[0] + 0.5) * self.scale
+            orb_src_y = (
+                1
+                + (_WARLOCK_ORB_CENTER[1] + 0.5) * self.scale
+                + _WARLOCK_HOVER_OFFSETS[idx] * self.scale
+            )
+            offset_x = round(11 - (72 - orb_src_x * fit))
+            offset_y = round(48 - orb_src_y * fit)
+            surf.blit(sprite, (offset_x, offset_y))
+        else:
+            frames = self.get_player_frames(facing=facing or "E")
+            base = pygame.transform.scale(frames[idx % len(frames)], (72, 72))
+            surf.blit(base, (9, 24))
+            # Small pointed wizard hat perched over the frog's head.
+            peak = (45, 12 + (0, 1, 0, -1)[idx])
+            brim_y = 32
+            pygame.draw.polygon(surf, (88, 60, 160), [peak, (29, brim_y), (61, brim_y)])
+            pygame.draw.polygon(surf, (52, 34, 104), [peak, (45, brim_y), (61, brim_y)])
+            pygame.draw.line(surf, (140, 108, 220), (peak[0], peak[1] + 1), (33, brim_y - 1))
+            pygame.draw.line(surf, (36, 22, 72), (29, brim_y), (61, brim_y), 2)
+            pygame.draw.circle(surf, (248, 216, 56), (45, 22), 1 + idx % 2)
+            # Two raised casting hands reaching toward the beam anchor.
+            pygame.draw.line(surf, (64, 216, 96), (64, 64), (77, 52), 4)
+            pygame.draw.line(surf, (32, 136, 64), (58, 62), (69, 48), 3)
+            pygame.draw.circle(surf, (200, 255, 200), (77, 48), 2)
+            pygame.draw.circle(surf, (200, 255, 200), (69, 46), 1)
+            glow = self._burst_surface(glow_sizes[idx], (120, 255, 160, 210))
+            surf.blit(glow, glow.get_rect(center=(77, 48)))
+
+        self._cache[key] = surf
         return self._cache[key]
 
     def build_ritual_brazier(self, frame: int = 0) -> pygame.Surface:
@@ -1898,46 +2105,127 @@ class SpriteFactory:
         return self._cache[key]
 
     def build_alcove(self, w: int, h: int, glass_phase: int = 0) -> pygame.Surface:
-        """A beveled Gothic arch framing arcane stained glass on a starfield."""
+        """A beveled grey ashlar Gothic arch framing an indigo starfield.
+
+        The opening is clipped to a pointed Gothic arch so the square corners
+        outside the arch stay transparent, letting the chamber brickwork show
+        through. A vertical midnight-indigo gradient, stone mullions and
+        phase-twinkling silver/gold stars fill the glass.
+        """
         w = max(16, int(w))
         h = max(16, int(h))
         ph = int(glass_phase) % 4
         key = (f"alcove_{w}x{h}_{ph}", 1)
         if key not in self._cache:
             surf = pygame.Surface((w, h), flags=pygame.SRCALPHA)
-            radius = max(6, h // 4)
-            pygame.draw.rect(surf, (58, 66, 84, 255), pygame.Rect(0, 0, w, h), border_radius=radius)
-            pygame.draw.rect(surf, (98, 108, 130, 255), pygame.Rect(0, 0, w, h), 2, border_radius=radius)
-            inner = pygame.Rect(6, 6, w - 12, h - 12)
-            pygame.draw.rect(
-                surf, (14, 16, 24, 255), inner, border_radius=max(4, h // 5)
-            )
-            palettes = (
-                ((72, 224, 248), (96, 232, 120), (248, 216, 64)),
-                ((232, 96, 232), (96, 160, 248), (248, 216, 64)),
-                ((96, 232, 120), (248, 140, 96), (180, 150, 240)),
-                ((248, 120, 96), (72, 224, 248), (232, 236, 248)),
-            )
-            cols = palettes[ph]
-            panel_w = max(4, (inner.width - 6) // 3)
-            for i in range(3):
-                px = inner.x + 2 + i * (panel_w + 1)
-                panel = pygame.Rect(px, inner.y + 2, panel_w, inner.height - 4)
-                if panel.right > inner.right - 1:
-                    panel.width = max(1, inner.right - 1 - panel.x)
-                pygame.draw.rect(surf, (*cols[i % len(cols)], 255), panel)
-                pygame.draw.line(
-                    surf, (10, 12, 18, 255), (panel.centerx, panel.y), (panel.centerx, panel.bottom), 1
-                )
-            # Deterministic star / mist specks over the glass.
-            v = 17 + ph * 7
-            for _ in range(16):
+            surf.fill((0, 0, 0, 0))
+
+            border = max(3, w // 9)
+            ix0, iy0 = border, border
+            ix1, iy1 = w - 1 - border, h - 1 - border
+            span_x = max(1, ix1 - ix0)
+            span_y = max(1, iy1 - iy0)
+            mortar = (28, 30, 40)
+            hi = (172, 180, 196)
+            lo = (40, 44, 56)
+            g_top = (12, 16, 36)
+            g_bot = (22, 28, 58)
+
+            # Stone ring (inside outer arch, outside the glass opening).
+            for y in range(h):
+                course = y // 7
+                base = _KEEP_WALL[(course + ph) % len(_KEEP_WALL)]
+                for x in range(w):
+                    if _alcove_arch_contains(x, y, ix0, ix1, iy0, iy1):
+                        continue
+                    if not _alcove_arch_contains(x, y, 0, w - 1, 0, h - 1):
+                        continue
+                    if (
+                        y % 7 == 0
+                        or (x + (0 if course % 2 == 0 else 6)) % 12 == 0
+                    ):
+                        color = mortar
+                    else:
+                        color = base
+                    shade = 0
+                    if (
+                        _alcove_arch_contains(x + 1, y, ix0, ix1, iy0, iy1)
+                        or _alcove_arch_contains(x, y + 1, ix0, ix1, iy0, iy1)
+                    ):
+                        shade = 26
+                    elif (
+                        _alcove_arch_contains(x - 1, y, ix0, ix1, iy0, iy1)
+                        or _alcove_arch_contains(x, y - 1, ix0, ix1, iy0, iy1)
+                    ):
+                        shade = -26
+                    if shade:
+                        color = tuple(max(0, min(255, c + shade)) for c in color)
+                    surf.set_at((x, y), (*color, 255))
+
+            # Midnight-indigo vertical gradient strictly inside the arch.
+            for y in range(h):
+                t = y / max(1, h - 1)
+                gr = int(g_top[0] + (g_bot[0] - g_top[0]) * t)
+                gg = int(g_top[1] + (g_bot[1] - g_top[1]) * t)
+                gb = int(g_top[2] + (g_bot[2] - g_top[2]) * t)
+                for x in range(w):
+                    if _alcove_arch_contains(x, y, ix0, ix1, iy0, iy1):
+                        surf.set_at((x, y), (gr, gg, gb, 255))
+
+            # Subtle stone Gothic mullions: two vertical bars plus a transom.
+            mullions: list[int] = []
+            for frac in (1, 2):
+                mx = ix0 + span_x * frac // 3
+                if not _alcove_arch_contains(mx, iy0 + span_y // 2, ix0, ix1, iy0, iy1):
+                    continue
+                mullions.append(mx)
+                for y in range(iy0, iy1 + 1):
+                    if not _alcove_arch_contains(mx, y, ix0, ix1, iy0, iy1):
+                        continue
+                    surf.set_at((mx, y), (*_KEEP_WALL[(y // 7 + ph) % len(_KEEP_WALL)], 255))
+                    if _alcove_arch_contains(mx + 1, y, ix0, ix1, iy0, iy1):
+                        surf.set_at((mx + 1, y), (*lo, 255))
+                    if _alcove_arch_contains(mx - 1, y, ix0, ix1, iy0, iy1):
+                        surf.set_at((mx - 1, y), (*hi, 255))
+            transom = iy0 + span_y * 3 // 5
+            for x in range(ix0, ix1 + 1):
+                if (
+                    _alcove_arch_contains(x, transom, ix0, ix1, iy0, iy1)
+                    and x not in mullions
+                    and (x - ix0) % 3 != 0
+                ):
+                    surf.set_at(
+                        (x, transom),
+                        (*_KEEP_WALL[(transom // 7 + ph) % len(_KEEP_WALL)], 255),
+                    )
+
+            # Phase-twinkling silver/gold star specks (existing LCG idiom).
+            v = (17 + ph * 131 + w * 7 + h * 11) & 0x7FFFFFFF
+            bright_target = 3 + ph * 2
+            silver = ((208, 214, 228), (244, 246, 255))
+            gold = ((212, 172, 64), (250, 226, 140))
+            placed = 0
+            attempts = 0
+            while placed < 26 and attempts < 240:
+                attempts += 1
                 v = (v * 1103515245 + 12345) & 0x7FFFFFFF
-                sx = inner.x + 2 + v % max(1, inner.width - 4)
+                sx = ix0 + v % span_x
                 v = (v * 1103515245 + 12345) & 0x7FFFFFFF
-                sy = inner.y + 2 + v % max(1, inner.height - 4)
-                surf.set_at((sx, sy), (255, 255, 240, 235))
-            pygame.draw.arc(surf, (140, 150, 172, 255), pygame.Rect(4, 4, w - 8, h - 8), 0, math.pi, 2)
+                sy = iy0 + v % span_y
+                if not _alcove_arch_contains(sx, sy, ix0, ix1, iy0, iy1):
+                    continue
+                if any(abs(sx - mx) <= 1 for mx in mullions):
+                    continue
+                pal = gold if placed % 3 == 0 else silver
+                if placed < bright_target:
+                    color = pal[1]
+                    alpha = 255
+                else:
+                    color = pal[0]
+                    alpha = 150 + ph * 18
+                surf.set_at((sx, sy), (*color, alpha))
+                placed += 1
+
             self._cache[key] = surf
         return self._cache[key]
 

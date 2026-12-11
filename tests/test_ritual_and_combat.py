@@ -12,6 +12,7 @@ from src.core.dungeon_gen import (
     DungeonLevel,
     Minion,
     RoomState,
+    Warlock,
     generate_dungeon_level,
 )
 from src.systems.combat_sim import (
@@ -27,8 +28,12 @@ from src.systems.combat_sim import (
 from src.systems.ritual_combat import (
     RITUAL_MODE_EASY,
     RITUAL_MODE_NORMAL,
+    SCRAMBLE_MIN_DISTANCE,
+    SCRAMBLE_MIN_SWAPS,
     TARGET_WORD,
     RitualSession,
+    _has_adjacent_duplicate,
+    _scramble_word,
     adjacent_only_for_mode,
     normalize_ritual_mode,
     scatter_warlock_runes,
@@ -256,6 +261,66 @@ def test_ritual_session_defaults_and_start_flag() -> None:
 def _warlock_for_ritual(seed: int):
     lvl = generate_dungeon_level(level_index=0, master_seed=seed)
     return next(r.warlock for r in lvl.rooms.values() if r.warlock is not None)
+
+
+def _warlock_for_tier(tier: int) -> Warlock:
+    return Warlock(
+        warlock_id=tier,
+        name=f"Warlock-{tier}",
+        tier=tier,
+        x=0.0,
+        y=0.0,
+        scramble_swaps=min(12, 3 + tier),
+        ritual_duration=18.0,
+    )
+
+
+class _CountingRng(random.Random):
+    def __init__(self, seed: int) -> None:
+        super().__init__(seed)
+        self.sample_calls = 0
+
+    def sample(self, population, k):  # type: ignore[override]
+        self.sample_calls += 1
+        return super().sample(population, k)
+
+
+def test_ritual_start_scramble_is_non_adjacent_and_far() -> None:
+    for tier in range(1, 9):
+        warlock = _warlock_for_tier(tier)
+        for seed in range(64):
+            session = RitualSession.start(warlock, random.Random(seed * 131 + tier))
+            assert "".join(session.slots) != TARGET_WORD
+            assert not _has_adjacent_duplicate(session.slots)
+            distance = sum(a != b for a, b in zip(session.slots, TARGET_WORD))
+            assert distance >= SCRAMBLE_MIN_DISTANCE
+
+
+def test_ritual_start_applies_minimum_swap_operations() -> None:
+    for tier in range(1, 9):
+        warlock = _warlock_for_tier(tier)
+        rng = _CountingRng(tier)
+        RitualSession.start(warlock, rng)
+        assert rng.sample_calls >= max(SCRAMBLE_MIN_SWAPS, warlock.scramble_swaps)
+        assert len(_scramble_word(TARGET_WORD, 5, random.Random(tier))) == len(TARGET_WORD)
+
+
+def test_ritual_start_is_deterministic() -> None:
+    warlock = _warlock_for_tier(4)
+    first = RitualSession.start(warlock, random.Random(2026)).slots
+    second = RitualSession.start(warlock, random.Random(2026)).slots
+    assert first == second
+
+
+def test_ritual_start_fallback_is_valid_when_attempts_exhausted(monkeypatch) -> None:
+    from src.systems import ritual_combat
+
+    monkeypatch.setattr(ritual_combat, "SCRAMBLE_MAX_ATTEMPTS", 0)
+    session = ritual_combat.RitualSession.start(_warlock_for_tier(1), random.Random(0))
+    assert session.slots == list(reversed(TARGET_WORD))
+    assert not _has_adjacent_duplicate(session.slots)
+    distance = sum(a != b for a, b in zip(session.slots, TARGET_WORD))
+    assert distance >= SCRAMBLE_MIN_DISTANCE
 
 
 def test_normal_move_cursor_clamps_without_wrap() -> None:

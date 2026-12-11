@@ -24,8 +24,16 @@ from src.core.energy_system import EnergyLoadoutState
 from src.core.save_system import DEFAULT_SAVE_PATH, load_game_from_file, save_game_to_file
 from src.render.hud_renderer import HudRenderer
 from src.render.overlay_renderer import CATEGORIES, OverlayRenderer
-from src.render.sound_synth import SoundSynth
-from src.render.sprite_factory import LIGHT_POOL_RADII, LIGHT_WARM, SpriteFactory
+from src.render.sound_fx import SoundFX
+from src.render.sprite_factory import (
+    LIGHT_POOL_RADII,
+    LIGHT_WARM,
+    LIGHT_WARM_ENEMY,
+    LIGHT_WARM_PLAYER,
+    MERVYN_LIGHT_RAISE_PX,
+    SpriteFactory,
+    lowest_opaque_row,
+)
 from src.systems.combat_sim import PlayerSimState, Projectile, step_room_simulation
 from src.systems.glyph_system import (
     activate_floor_glyph,
@@ -103,8 +111,8 @@ class GameApp:
         self.level_configs = load_levels()
 
         self.sprites = SpriteFactory(scale=2)
-        self.sound = SoundSynth(muted=headless)
-        self.sound.init_bank()
+        self.sound = SoundFX(muted=headless)
+        self.sound.init()
         self.hud = HudRenderer(SpriteFactory(scale=1))
         self.overlays = OverlayRenderer()
 
@@ -122,6 +130,17 @@ class GameApp:
         self.mode = "TITLE" if show_title else "EXPLORE"
         self.ticks = 0
         self.running = True
+        self._sync_audio_track()
+
+    def _sync_audio_track(self) -> None:
+        """Keep the looping soundtrack in step with the current game mode."""
+        if self.mode == "TITLE":
+            track = "title"
+        elif self.mode == "RITUAL":
+            track = "ritual"
+        else:
+            track = "dungeon"
+        self.sound.play_track(track)
 
     def _init_new_run(self, master_seed: int) -> None:
         self.master_seed = master_seed
@@ -236,9 +255,15 @@ class GameApp:
             popup.life -= dt
         self.popups = [p for p in self.popups if p.life > 0.0]
 
-    def _refresh_hit_flash(self, room) -> None:
-        """Track per-entity HP drops and start a short white hit-flash timer."""
+    def _refresh_hit_flash(self, room) -> int:
+        """Track per-entity HP drops and start a short white hit-flash timer.
+
+        Returns the number of live entities (minions + generators) whose HP
+        dropped this tick, giving callers a non-lethal hit signal. Killed
+        entities are already removed from the room, so they are not counted.
+        """
         now = self.ticks
+        hit_count = 0
         live_minions: dict[int, float] = {}
         for minion in room.minions:
             if not minion.alive:
@@ -247,6 +272,7 @@ class GameApp:
             prev = self._minion_hp.get(minion.minion_id)
             if prev is not None and minion.hp < prev - 1e-6:
                 self._minion_hit_until[minion.minion_id] = now + 8
+                hit_count += 1
         self._minion_hp = live_minions
         self._minion_hit_until = {
             mid: until
@@ -262,13 +288,14 @@ class GameApp:
             prev = self._gen_hp.get(gen.gen_id)
             if prev is not None and gen.hp < prev - 1e-6:
                 self._gen_hit_until[gen.gen_id] = now + 8
+                hit_count += 1
         self._gen_hp = live_gens
         self._gen_hit_until = {
             gid: until
             for gid, until in self._gen_hit_until.items()
             if gid in live_gens and until > now
         }
-
+        return hit_count
     def handle_event(self, event: pygame.event.Event) -> None:
         if event.type == pygame.QUIT:
             self.running = False
@@ -278,11 +305,19 @@ class GameApp:
 
         key = event.key
 
+        if key == pygame.K_t:
+            self.sound.cycle_style()
+            self._sync_audio_track()
+            return
+        if key == pygame.K_s and self.mode not in ("SORCERY", "TRAVEL"):
+            self.sound.toggle_mute()
+            return
+
         if self.mode == "TITLE":
             if key in (pygame.K_RETURN, pygame.K_SPACE):
                 chosen_seed = int(self.seed_input) if self.seed_input.isdigit() else 1987
                 self._init_new_run(chosen_seed)
-                self.sound.play("glyph_activate")
+                self.sound.play_sfx("glyph_activate")
                 self.mode = "EXPLORE"
             elif key == pygame.K_BACKSPACE:
                 self.seed_input = self.seed_input[:-1]
@@ -295,7 +330,7 @@ class GameApp:
                     else RITUAL_MODE_NORMAL
                 )
                 self.ritual_mode = new_mode
-                self.sound.play("glyph_activate")
+                self.sound.play_sfx("glyph_activate")
             elif key == pygame.K_F9 and self.save_path.exists():
                 self._load_saved_run()
             elif event.unicode.isdigit() and len(self.seed_input) < 9:
@@ -316,8 +351,10 @@ class GameApp:
                 self.ritual.move_cursor(1)
             elif key in (pygame.K_e, pygame.K_SPACE, pygame.K_RETURN):
                 res = self.ritual.press_action()
-                if res in ("SELECTED", "SWAPPED"):
-                    self.sound.play("ritual_swap")
+                if res == "SELECTED":
+                    self.sound.play_sfx("ritual_lock")
+                elif res in ("SWAPPED", "DESELECTED"):
+                    self.sound.play_sfx("ritual_swap")
                 elif res == "WON":
                     self._resolve_ritual_win()
             return
@@ -335,7 +372,7 @@ class GameApp:
                     self.loadout,
                     self.ritual_mode,
                 )
-                self.sound.play("rune_pickup")
+                self.sound.play_sfx("pickup_item")
                 self._set_banner("QUEST SAVED TO GRIMOIRE")
             elif key == pygame.K_F9 and self.save_path.exists():
                 self._load_saved_run()
@@ -356,7 +393,7 @@ class GameApp:
                 )
                 chosen = cat_spells[self.sorcery_tier_idx]
                 if craft_or_equip_spell(chosen["id"], self.loadout, self.player):
-                    self.sound.play("glyph_activate")
+                    self.sound.play_sfx("glyph_activate")
                     self._set_banner(f"EQUIPPED {chosen['name'].upper()}")
             return
 
@@ -378,7 +415,7 @@ class GameApp:
                 self.player.x = PLAYFIELD_W * 0.5
                 self.player.y = PLAYFIELD_H * 0.5
                 self.projectiles.clear()
-                self.sound.play("glyph_activate")
+                self.sound.play_sfx("glyph_activate")
                 self.mode = "EXPLORE"
             return
 
@@ -388,7 +425,7 @@ class GameApp:
             if glyph is not None:
                 res = activate_floor_glyph(glyph, room, self.player)
                 if res.handled:
-                    self.sound.play("glyph_activate")
+                    self.sound.play_sfx("glyph_activate")
                     self._spawn_burst(glyph.x, glyph.y, (248, 216, 64), count=14, speed=90.0)
                     self._spawn_popup(glyph.x, glyph.y - 16.0, "GLYPH", (248, 216, 64))
                     if res.message:
@@ -398,7 +435,7 @@ class GameApp:
                         self.mode = res.open_overlay
         elif key in (pygame.K_x, pygame.K_LSHIFT, pygame.K_RSHIFT):
             msg = cast_active_effect_spell(self.current_level, self.player, self.loadout, self.rng)
-            self.sound.play("effect_cast")
+            self.sound.play_sfx("spell_cast")
             self._set_banner(msg.upper())
 
     def _load_saved_run(self) -> None:
@@ -412,10 +449,11 @@ class GameApp:
         ) = load_game_from_file(self.save_path, self.spells_db, self.level_configs)
         self.projectiles.clear()
         self.ritual = None
-        self.sound.play("glyph_activate")
+        self.sound.play_sfx("glyph_activate")
         self._set_banner("SAVED QUEST RESTORED")
 
     def step(self, dt: float) -> None:
+        self._sync_audio_track()
         self.ticks += 1
         if self.status_timer > 0.0:
             self.status_timer = max(0.0, self.status_timer - dt)
@@ -430,7 +468,7 @@ class GameApp:
             if outcome == "WON":
                 self._resolve_ritual_win()
             elif outcome == "LOST":
-                self.sound.play("ritual_lose")
+                self.sound.play_sfx("ritual_lose")
                 self.loadout.trigger_power_burnout()
                 self.player.x = PLAYFIELD_W * 0.5
                 self.player.y = PLAYFIELD_H - 48.0
@@ -469,10 +507,14 @@ class GameApp:
         if self.player_moving:
             self.facing = self._facing_name(self.player.facing_x, self.player.facing_y)
 
-        self._refresh_hit_flash(self.current_level.rooms[self.player.room_coord])
+        nonlethal_hits = self._refresh_hit_flash(
+            self.current_level.rooms[self.player.room_coord]
+        )
+        if nonlethal_hits > 0:
+            self.sound.play_sfx("hit_enemy")
 
         if events.fired:
-            self.sound.play("shoot_high" if p_tier >= 4 else "shoot_low")
+            self.sound.play_sfx("spell_cast")
             self.loadout.spend_energy(events.energy_spent)
             self.muzzle_flash_until = self.ticks + 6
             mx_dir = self.player.facing_x
@@ -486,7 +528,7 @@ class GameApp:
                 life=0.3,
             )
         if events.energy_gained > 0.0:
-            self.sound.play("crystal_pickup")
+            self.sound.play_sfx("pickup_item")
             self.loadout.restore_energy(events.energy_gained)
             self._spawn_burst(self.player.x, self.player.y, (72, 232, 232), count=12, speed=80.0)
             self._spawn_popup(
@@ -494,14 +536,14 @@ class GameApp:
                 f"+{int(events.energy_gained)} ENERGY", (72, 232, 232),
             )
         if events.runes_collected:
-            self.sound.play("rune_pickup")
+            self.sound.play_sfx("pickup_item")
             self._spawn_burst(self.player.x, self.player.y, (248, 216, 64), count=10, speed=70.0)
             self._spawn_popup(
                 self.player.x, self.player.y - 18.0,
                 f"+{len(events.runes_collected)} RUNE", (248, 216, 64),
             )
         if events.minions_killed > 0:
-            self.sound.play("hit_enemy")
+            self.sound.play_sfx("enemy_defeat")
             for _ in range(events.minions_killed):
                 self.loadout.on_minion_killed()
             for hx, hy in prev_proj or [(self.player.x, self.player.y)]:
@@ -512,17 +554,17 @@ class GameApp:
                 f"+{25 * events.minions_killed}", (255, 128, 128),
             )
         if events.nests_destroyed > 0:
-            self.sound.play("explosion")
+            self.sound.play_sfx("enemy_defeat")
             for hx, hy in prev_proj or [(self.player.x, self.player.y)]:
                 self._spawn_burst(hx, hy, (248, 150, 48), count=16, speed=130.0, life=0.55)
         if events.damage_taken > 0.0:
-            self.sound.play("player_hurt")
+            self.sound.play_sfx("player_hurt")
             self.loadout.apply_damage(events.damage_taken)
             self._spawn_burst(self.player.x, self.player.y, (240, 64, 64), count=10, speed=85.0)
 
         self.loadout.tick_passive(dt)
         if self.loadout.game_over:
-            self.sound.play("explosion")
+            self.sound.play_sfx("player_hurt")
             self.mode = "GAME_OVER"
             return
 
@@ -537,7 +579,7 @@ class GameApp:
     def _resolve_ritual_win(self) -> None:
         if self.ritual is None:
             return
-        self.sound.play("ritual_win")
+        self.sound.play_sfx("ritual_win")
         room = self.current_level.rooms[self.player.room_coord]
         scatter_warlock_runes(room, self.ritual.warlock.x, self.ritual.warlock.y, self.rng)
         self.player.score += 500 * self.ritual.warlock.tier
@@ -624,6 +666,41 @@ class GameApp:
                     positions.append((tx, ty, (col * 3 + row * 5) % 3))
                 idx += 1
         return positions
+
+    def _fire_positions(self, room) -> list[tuple[float, float]]:
+        """Every flame anchor in the room: sconces, brazier bowls and torches."""
+        fires: list[tuple[float, float]] = []
+        for kind, x, y in sorted(room.decorations):
+            if kind == "sconce":
+                fires.append((float(x), float(y) - 3))
+            elif kind == "brazier":
+                fires.append((float(x), float(y + TILE / 2 - 3) - 18))
+        for tx, ty, _phase in self._torch_positions(room):
+            fires.append((float(tx), float(ty)))
+        return fires
+
+    def _shadow_offset(self, x: float, y: float, room) -> tuple[int, int]:
+        """Contact-shadow offset pointing away from the nearest flame.
+
+        The length flickers between 3 and 6 px from ``self.ticks`` (no RNG);
+        a room without fire returns ``(0, 0)`` so the shadow stays centred.
+        """
+        fires = self._fire_positions(room)
+        if not fires:
+            return (0, 0)
+        fx, fy = min(fires, key=lambda f: (f[0] - x) ** 2 + (f[1] - y) ** 2)
+        dx, dy = x - fx, y - fy
+        dist = math.hypot(dx, dy)
+        if dist < 1e-6:
+            return (0, 0)
+        ux, uy = dx / dist, dy / dist
+        preferred = 3 + (int(self.ticks) % 4)
+        for length in (preferred, 4, 5, 3, 6):
+            ox = round(ux * length)
+            oy = round(uy * length)
+            if 3 <= math.hypot(ox, oy) <= 6:
+                return (ox, oy)
+        return (0, 0)
 
     def _draw_door_arch(self, rect: pygame.Rect, is_open: bool) -> None:
         stone = (150, 120, 92)
@@ -867,7 +944,9 @@ class GameApp:
                 prop = self.sprites.build_gargoyle()
             pw, ph = prop.get_size()
             base_y = int(iy + TILE / 2 - 3)
-            self._blit_ground_shadow(ix, base_y - ph * 0.42, pw, ph)
+            self._blit_ground_shadow(
+                ix, base_y, pw, ph, self._shadow_offset(ix, base_y, room)
+            )
             if kind == "brazier":
                 halo = self.sprites.build_glow_halo(18)
                 self.screen.blit(halo, halo.get_rect(center=(ix, base_y - ph + 6)))
@@ -899,13 +978,44 @@ class GameApp:
         ambient = self.sprites.build_ambient_overlay(int(PLAYFIELD_W), int(PLAYFIELD_H))
         self.screen.blit(ambient, (0, 0))
 
+    def _shadow_geometry(
+        self, cx: float, foot_y: float, w: int, offset: tuple[int, int]
+    ) -> tuple[pygame.Rect, tuple[int, int] | None, float]:
+        """Contact rect straddling the feet plus an optional cast shadow placement.
+
+        The contact rect is centred on ``(cx, foot_y)`` so it overlaps the drawn
+        ``midbottom`` line with no gap. When ``offset`` is non-zero the cast
+        shadow's centre is displaced along it and the returned angle (degrees)
+        aligns the elongated surface with that away-from-torch vector.
+        """
+        contact_w = max(6, int(w * 0.9))
+        contact_h = max(3, contact_w // 2)
+        contact_rect = pygame.Rect(0, 0, contact_w, contact_h)
+        contact_rect.center = (int(cx), int(foot_y))
+        if offset == (0, 0):
+            return contact_rect, None, 0.0
+        ox, oy = offset
+        cast_center = (int(cx) + ox, int(foot_y) + oy)
+        angle = math.degrees(math.atan2(-oy, ox))
+        return contact_rect, cast_center, angle
+
     def _blit_ground_shadow(
-        self, cx: float, cy: float, w: int, h: int
+        self,
+        cx: float,
+        cy: float,
+        w: int,
+        h: int,
+        offset: tuple[int, int] = (0, 0),
     ) -> None:
-        sw = max(6, int(w * 0.85))
-        sh = max(4, int(h * 0.30))
-        shadow = self.sprites.build_ground_shadow(sw, sh)
-        self.screen.blit(shadow, shadow.get_rect(center=(int(cx), int(cy + h * 0.42))))
+        contact_rect, cast_center, angle = self._shadow_geometry(cx, cy, w, offset)
+        if cast_center is not None:
+            cast = self.sprites.build_cast_shadow(
+                max(6, int(w * 0.9)), max(4, int(h * 0.30))
+            )
+            cast = pygame.transform.rotate(cast, angle)
+            self.screen.blit(cast, cast.get_rect(center=cast_center))
+        contact = self.sprites.build_contact_shadow(contact_rect.width)
+        self.screen.blit(contact, contact.get_rect(center=contact_rect.center))
 
     def _entity_foot_y(self, feet_y: float) -> int:
         """Anchor a ``midbottom`` entity just below its logical feet position."""
@@ -917,14 +1027,22 @@ class GameApp:
         """Deterministic warm light sources for the additive lighting pass."""
         sources: list[tuple[int, int, int, tuple[int, int, int]]] = []
         player_r = LIGHT_POOL_RADII["player"]
-        sources.append((int(self.player.x), int(self.player.y), player_r, LIGHT_WARM))
+        sources.append(
+            (
+                int(self.player.x),
+                int(self.player.y) - MERVYN_LIGHT_RAISE_PX,
+                player_r,
+                LIGHT_WARM_PLAYER,
+            )
+        )
+        enemy_r = LIGHT_POOL_RADII["enemy"]
         if room.warlock is not None and not room.warlock.defeated:
             sources.append(
-                (int(room.warlock.x), int(room.warlock.y), player_r, LIGHT_WARM)
+                (int(room.warlock.x), int(room.warlock.y), enemy_r, LIGHT_WARM_ENEMY)
             )
         for minion in room.minions:
             if minion.alive:
-                sources.append((int(minion.x), int(minion.y), player_r, LIGHT_WARM))
+                sources.append((int(minion.x), int(minion.y), enemy_r, LIGHT_WARM_ENEMY))
         for kind, x, y in sorted(room.decorations):
             if kind == "sconce":
                 sources.append(
@@ -1024,7 +1142,10 @@ class GameApp:
                 bob = math.sin(self.ticks * 0.18 + minion.minion_id) * 2.0
             spr = frames[fi]
             mw, mh = spr.get_size()
-            self._blit_ground_shadow(minion.x, minion.y + bob, mw, mh)
+            shadow_off = self._shadow_offset(minion.x, minion.y + bob, room)
+            self._blit_ground_shadow(
+                minion.x, self._entity_foot_y(minion.y + bob), mw, mh, shadow_off
+            )
             self.screen.blit(
                 spr,
                 spr.get_rect(
@@ -1037,7 +1158,14 @@ class GameApp:
             w_idx = (self.ticks // 10) % len(w_frames)
             w_spr = w_frames[w_idx]
             ww, wh = w_spr.get_size()
-            self._blit_ground_shadow(room.warlock.x, room.warlock.y, ww, wh)
+            shadow_off = self._shadow_offset(room.warlock.x, room.warlock.y, room)
+            self._blit_ground_shadow(
+                room.warlock.x,
+                self._entity_foot_y(room.warlock.y),
+                ww,
+                wh,
+                shadow_off,
+            )
             self.screen.blit(
                 w_spr,
                 w_spr.get_rect(
@@ -1049,7 +1177,7 @@ class GameApp:
             )
 
         attacking = self.ticks < self.muzzle_flash_until
-        p_frames = self.sprites.get_player_frames(
+        p_frames = self.sprites.get_mervyn_dungeon_frames(
             facing=self.facing,
             moving=self.player_moving,
             flashing=self.loadout.is_low_energy,
@@ -1063,7 +1191,15 @@ class GameApp:
             p_idx = (self.ticks // 16) % 2
         p_spr = p_frames[p_idx]
         pw, ph = p_spr.get_size()
-        self._blit_ground_shadow(self.player.x, self.player.y, pw, ph)
+        shadow_off = self._shadow_offset(self.player.x, self.player.y, room)
+        p_bottom = self._entity_foot_y(self.player.y)
+        foot_row = lowest_opaque_row(p_spr)
+        shadow_foot_y = (
+            p_bottom - ph + foot_row if foot_row >= 0 else p_bottom
+        )
+        self._blit_ground_shadow(
+            self.player.x, shadow_foot_y, pw, ph, shadow_off
+        )
         self.screen.blit(
             p_spr,
             p_spr.get_rect(
@@ -1161,11 +1297,15 @@ class GameApp:
         seed_lbl = self.font_md.render(f"DUNGEON SEED: {self.seed_input}_", True, (240, 244, 252))
         self.screen.blit(seed_lbl, seed_lbl.get_rect(center=seed_box.center))
 
+        style_label = "EPIC METAL" if self.sound.style == "metal" else "CHIPTUNE"
+        sound_label = "OFF" if self.sound.muted else "ON"
         lines = [
             "[0-9] EDIT SEED   [R] RANDOMIZE SEED",
             self._ritual_mode_line(),
             "[ENTER] BEGIN QUEST",
             "[WASD/ARROWS] MOVE  [SPACE] FIRE  [X] EFFECT  [E] GLYPH",
+            f"[T] MUSIC STYLE: {style_label}",
+            f"[S] SOUND: {sound_label}",
         ]
         if self.save_path.exists():
             lines.append("[F9] CONTINUE SAVED QUEST")
@@ -1173,7 +1313,7 @@ class GameApp:
         for idx, line in enumerate(lines):
             color = (96, 232, 136) if "ENTER" in line or "F9" in line else (176, 188, 212)
             txt = self.font_sm.render(line, True, color)
-            self.screen.blit(txt, txt.get_rect(centerx=LOGICAL_W // 2, y=244 + idx * 20))
+            self.screen.blit(txt, txt.get_rect(centerx=LOGICAL_W // 2, y=230 + idx * 15))
 
     def _render_victory_screen(self) -> None:
         self.screen.fill((14, 22, 24))
