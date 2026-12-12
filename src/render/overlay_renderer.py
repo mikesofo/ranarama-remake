@@ -6,6 +6,7 @@ import pygame
 
 from src.core.dungeon_gen import DungeonLevel
 from src.core.energy_system import EnergyLoadoutState, SpellCategory
+from src.core.minimap import MinimapRoom, MinimapView
 from src.render.sprite_factory import (
     RITUAL_BEAM_RECT,
     RITUAL_NICHE_XS,
@@ -249,6 +250,91 @@ class OverlayRenderer:
                 pygame.draw.circle(surface, (232, 48, 64), r.center, 5)
 
         self._center_text(surface, "[ESC / E] CLOSE AUTOMAP", 298, (160, 176, 196))
+
+    @staticmethod
+    def _draw_exit_tick(
+        surface: pygame.Surface, rect: pygame.Rect, direction: str
+    ) -> None:
+        color = (86, 92, 110)
+        size = max(2, rect.width // 4)
+        if direction == "N":
+            tick = pygame.Rect(rect.centerx - size // 2, rect.top - 3, size, 3)
+        elif direction == "S":
+            tick = pygame.Rect(rect.centerx - size // 2, rect.bottom, size, 3)
+        elif direction == "W":
+            tick = pygame.Rect(rect.left - 3, rect.centery - size // 2, 3, size)
+        else:
+            tick = pygame.Rect(rect.right, rect.centery - size // 2, 3, size)
+        pygame.draw.rect(surface, color, tick)
+
+    def draw_minimap(self, surface: pygame.Surface, view: MinimapView) -> None:
+        panel = pygame.Rect(48, 36, 384, 288)
+        shade = pygame.Surface(panel.size, pygame.SRCALPHA)
+        shade.fill((10, 14, 24, 214))
+        surface.blit(shade, panel.topleft)
+        pygame.draw.rect(surface, (72, 224, 232), panel, 2)
+        self._center_text(
+            surface,
+            f"AUTOMAP - LEVEL {view.level_index + 1}",
+            44,
+            (248, 216, 64),
+        )
+
+        map_top = panel.top + 40
+        map_h = panel.height - 40 - 34
+        cell = max(
+            8,
+            min(
+                28,
+                (panel.width - 40) // max(1, view.grid_w),
+                map_h // max(1, view.grid_h),
+            ),
+        )
+        ox = panel.centerx - (view.grid_w * cell) // 2
+        oy = map_top + max(0, (map_h - view.grid_h * cell) // 2)
+
+        for room in view.rooms:
+            self._draw_minimap_cell(surface, room, ox, oy, cell)
+
+        if view.travel_glyphs:
+            label = self.font_sm.render("TRAVEL", True, (248, 216, 64))
+            surface.blit(label, (panel.left + 20, panel.bottom - 22))
+            base_x = panel.left + 84
+            base_y = panel.bottom - 14
+            for idx in range(len(view.travel_glyphs)):
+                cx = base_x + idx * 16
+                pygame.draw.circle(surface, (248, 216, 64), (cx, base_y), 2)
+                pygame.draw.line(
+                    surface, (255, 240, 170), (cx - 4, base_y), (cx + 4, base_y), 1
+                )
+                pygame.draw.line(
+                    surface, (255, 240, 170), (cx, base_y - 4), (cx, base_y + 4), 1
+                )
+
+        self._center_text(surface, "[M / ESC] CLOSE MAP", 298, (160, 176, 196))
+
+    def _draw_minimap_cell(
+        self,
+        surface: pygame.Surface,
+        room: MinimapRoom,
+        ox: int,
+        oy: int,
+        cell: int,
+    ) -> None:
+        gx, gy = room.coord
+        rect = pygame.Rect(
+            ox + gx * cell + 2, oy + gy * cell + 2, cell - 4, cell - 4
+        )
+        fill = (64, 232, 236) if room.current else (96, 104, 124)
+        pygame.draw.rect(surface, fill, rect)
+        border = (200, 248, 248) if room.current else (150, 164, 190)
+        pygame.draw.rect(surface, border, rect, 1)
+        if room.cleared_warlock:
+            pygame.draw.circle(
+                surface, (248, 216, 64), rect.center, max(2, cell // 6)
+            )
+        for direction in room.unvisited_exit_dirs:
+            self._draw_exit_tick(surface, rect, direction)
 
     def draw_travel(
         self,

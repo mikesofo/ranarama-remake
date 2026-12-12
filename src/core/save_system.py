@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from src.core import paths
 from src.core.difficulty import (
     DIFFICULTY_DEFAULT,
     normalize_difficulty,
@@ -14,7 +15,7 @@ from src.core.energy_system import EnergyLoadoutState
 from src.systems.combat_sim import PlayerSimState
 from src.systems.ritual_combat import normalize_ritual_mode
 
-DEFAULT_SAVE_PATH = Path("savegame_ranarama.json")
+DEFAULT_SAVE_PATH = paths.default_save_path()
 
 SAVE_SCHEMA_VERSION = 3
 _SUPPORTED_SCHEMA_VERSIONS = (2, SAVE_SCHEMA_VERSION)
@@ -41,6 +42,7 @@ def serialize_run_state(
             key = f"{gx},{gy}"
             rooms_payload[key] = {
                 "explored": room.explored,
+                "visited": room.explored,
                 "warlock_defeated": room.warlock.defeated if room.warlock is not None else None,
                 "dead_generators": [g.gen_id for g in room.generators if not g.alive],
                 "collected_crystals": [c.crystal_id for c in room.crystals if c.collected],
@@ -158,7 +160,7 @@ def restore_run_state(
                     continue
                 if not isinstance(rdata, dict):
                     raise SaveGameError("save room entry must be an object")
-                room.explored = bool(rdata["explored"])
+                room.explored = bool(rdata.get("visited", rdata["explored"]))
                 if room.warlock is not None and rdata["warlock_defeated"] is not None:
                     room.warlock.defeated = bool(rdata["warlock_defeated"])
                 dead_gens = set(rdata.get("dead_generators", []))

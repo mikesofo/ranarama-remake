@@ -4,6 +4,7 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
+from src.core import paths
 from src.core.difficulty import (
     DEFAULT_MUSIC_SUITE,
     DEFAULT_RITUAL_WORD,
@@ -14,7 +15,7 @@ from src.core.difficulty import (
     normalize_difficulty,
 )
 
-DEFAULT_SETTINGS_PATH = Path("settings.json")
+DEFAULT_SETTINGS_PATH = paths.default_settings_path()
 DEFAULT_MUSIC_VOLUME = 0.7
 DEFAULT_SFX_VOLUME = 0.8
 DEFAULT_MUSIC_STYLE = MUSIC_STYLES[0]

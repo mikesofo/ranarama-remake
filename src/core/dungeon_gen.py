@@ -112,6 +112,14 @@ _ALCOVE_CELLS: frozenset[tuple[int, int]] = frozenset(_ALCOVES)
 
 
 @dataclass(slots=True)
+class CursedSigil:
+    x: float
+    y: float
+    phase: str = "DORMANT"
+    timer: float = 3.6
+
+
+@dataclass(slots=True)
 class FloorGlyph:
     glyph_type: GlyphType
     x: float
@@ -195,6 +203,7 @@ class RoomState:
     active_runes: list[ActiveRuneDrop] = field(default_factory=list)
     wall_rects: list[Rect] = field(default_factory=list)
     decorations: list[Decoration] = field(default_factory=list)
+    sigils: list[CursedSigil] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -880,6 +889,15 @@ def generate_dungeon_level(
                     )
                 )
                 entity_seq += 1
+
+        if level_index >= 2:
+            chance = min(0.65, 0.35 + 0.05 * (level_index - 2))
+            if room_rng.random() < chance:
+                cell = _pick_floor_cell(room_rng, reach, exclude=used)
+                if cell is not None:
+                    used.add(cell)
+                    sx, sy = cell_center(*cell)
+                    room.sigils.append(CursedSigil(x=sx, y=sy))
 
     return DungeonLevel(
         level_index=level_index,

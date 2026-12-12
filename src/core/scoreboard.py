@@ -5,7 +5,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-DEFAULT_SCORES_PATH = Path("high_scores.json")
+from src.core import paths
+
+DEFAULT_SCORES_PATH = paths.default_scores_path()
 MAX_HIGH_SCORES = 10
 VALID_OUTCOMES = ("VICTORY", "DEFEAT")
 
@@ -19,6 +21,7 @@ class HighScoreEntry:
     depth: int
     clear_time: float
     date: str
+    is_daily: bool = False
 
 
 def _sort_key(entry: HighScoreEntry) -> tuple[int, str]:
@@ -40,6 +43,9 @@ def _entry_from_payload(payload: object) -> HighScoreEntry | None:
         return None
     if outcome not in VALID_OUTCOMES:
         return None
+    is_daily = payload.get("is_daily", False)
+    if not isinstance(is_daily, bool):
+        is_daily = False
     return HighScoreEntry(
         score=score,
         difficulty=difficulty,
@@ -48,6 +54,7 @@ def _entry_from_payload(payload: object) -> HighScoreEntry | None:
         depth=depth,
         clear_time=clear_time,
         date=date,
+        is_daily=is_daily,
     )
 
 
@@ -73,6 +80,8 @@ def save_high_scores(path: Path, scores: list[HighScoreEntry]) -> None:
             "depth": entry.depth,
             "clear_time": entry.clear_time,
             "date": entry.date,
+            "is_daily": entry.is_daily,
+            "tag": "[DAILY]" if entry.is_daily else "",
         }
         for entry in scores[:MAX_HIGH_SCORES]
     ]

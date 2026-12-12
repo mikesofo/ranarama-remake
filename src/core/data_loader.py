@@ -1,16 +1,14 @@
 from __future__ import annotations
 
 import json
-import sys
 from pathlib import Path
 from typing import Any
 
+from src.core.paths import bundle_data_dir
+
 
 def _resolve_data_dir() -> Path:
-    meipass = getattr(sys, "_MEIPASS", None)
-    if meipass is not None:
-        return Path(meipass) / "data"
-    return Path(__file__).resolve().parents[2] / "data"
+    return bundle_data_dir()
 
 
 DATA_DIR = _resolve_data_dir()

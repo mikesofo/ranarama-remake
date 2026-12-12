@@ -7,6 +7,7 @@ pure functions stay fast to test headless and never read audio files.
 
 from __future__ import annotations
 
+import argparse
 import array
 import hashlib
 import json
@@ -15,17 +16,23 @@ import os
 import random
 import sys
 import threading
+import wave
 from collections.abc import Callable
 from pathlib import Path
 
 import pygame
 
+from src.core import paths
 from src.core.difficulty import MUSIC_SUITES
 
 SAMPLE_RATE = 22050
 SUITES: tuple[str, ...] = MUSIC_SUITES
 DEFAULT_SUITE = SUITES[0]
-DEFAULT_CACHE_DIR: Path = Path.home() / ".cache" / "ranarama-remake" / "audio"
+DEFAULT_CACHE_DIR: Path = paths.default_audio_cache_dir()
+ASSET_RATE = SAMPLE_RATE
+ASSETS_AUDIO_DIR: Path = Path(__file__).resolve().parents[2] / "assets" / "audio"
+MANIFEST_NAME = "manifest.json"
+ASSET_FORMAT = 1
 STYLES: tuple[str, ...] = ("chiptune", "metal")
 TRACKS: tuple[str, ...] = ("title", "dungeon", "ritual")
 METAL_BARS: int = 128
@@ -2410,6 +2417,82 @@ def _disk_entry_paths(
     return cache_dir / f"{key}.pcm", cache_dir / f"{key}.json"
 
 
+def _assets_enabled(
+    sample_rate: int, cache_dir: Path | None, asset_dir: Path | None
+) -> bool:
+    """Whether pre-baked assets should be consulted for this request.
+
+    An explicit ``asset_dir`` always opts in. Otherwise assets are only tried
+    for the production rate with the default cache dir, so custom-rate or
+    custom-cache callers (tests, low-rate previews) keep the pure synth path.
+    """
+    if asset_dir is not None:
+        return True
+    return int(sample_rate) == SAMPLE_RATE and cache_dir == DEFAULT_CACHE_DIR
+
+
+def _load_track_asset(
+    suite: str,
+    style: str,
+    track: str,
+    sample_rate: int,
+    asset_dir: Path | None = None,
+) -> array.array | None:
+    """Load a pre-baked WAV described by ``manifest.json``; ``None`` on any miss.
+
+    Validation covers the manifest format, rate/channels/width, the current
+    ``source_sha256`` (stale), entry presence, file existence and frame count.
+    The per-file ``sha256`` is intentionally not re-hashed here: the hot load
+    path must stay well under the synthesis budget. Never raises.
+    """
+    root = ASSETS_AUDIO_DIR if asset_dir is None else asset_dir
+    try:
+        manifest = json.loads((root / MANIFEST_NAME).read_text(encoding="utf-8"))
+        if not isinstance(manifest, dict):
+            return None
+        if int(manifest.get("format", -1)) != ASSET_FORMAT:
+            return None
+        if int(manifest.get("sample_rate", -1)) != int(sample_rate):
+            return None
+        if int(manifest.get("channels", -1)) != 1:
+            return None
+        if int(manifest.get("sample_width", -1)) != 2:
+            return None
+        if manifest.get("source_sha256") != _source_digest().hex():
+            return None
+        entries = manifest.get("entries")
+        if not isinstance(entries, dict):
+            return None
+        entry = entries.get(f"{suite}/{style}/{track}")
+        if not isinstance(entry, dict):
+            return None
+        name = entry.get("file")
+        if not isinstance(name, str) or not name:
+            return None
+        nframes = int(entry.get("nframes", 0))
+        if nframes <= 0:
+            return None
+        with wave.open(str(root / name), "rb") as handle:
+            if handle.getframerate() != int(sample_rate):
+                return None
+            if handle.getnchannels() != 1 or handle.getsampwidth() != 2:
+                return None
+            if handle.getnframes() != nframes:
+                return None
+            blob = handle.readframes(nframes)
+        if len(blob) != nframes * 2:
+            return None
+        samples = array.array("h")
+        samples.frombytes(blob)
+        if sys.byteorder != "little":
+            samples.byteswap()
+        if len(samples) != nframes:
+            return None
+        return samples
+    except (OSError, ValueError, TypeError, KeyError, EOFError, wave.Error):
+        return None
+
+
 def _load_track_disk(
     suite: str, style: str, track: str, sample_rate: int, cache_dir: Path | None
 ) -> array.array | None:
@@ -2492,8 +2575,9 @@ def preload_track(
     cache_dir: Path | None = DEFAULT_CACHE_DIR,
     *,
     suite: str = DEFAULT_SUITE,
+    asset_dir: Path | None = None,
 ) -> array.array:
-    """Return a track from memory, else the disk cache, else synthesize.
+    """Return a track from memory, else the asset, else the disk cache, else synth.
 
     Only the requested key's critical section is held, so concurrent batches
     interleave per key instead of blocking on a whole run.
@@ -2510,6 +2594,11 @@ def preload_track(
         cached = _TRACK_CACHE.get(key)
         if cached is not None:
             return cached
+        if _assets_enabled(sample_rate, cache_dir, asset_dir):
+            samples = _load_track_asset(suite, style, track, sample_rate, asset_dir)
+            if samples is not None:
+                _TRACK_CACHE[key] = samples
+                return samples
         samples = _load_track_disk(suite, style, track, sample_rate, cache_dir)
         if samples is not None:
             _TRACK_CACHE[key] = samples
@@ -2529,6 +2618,8 @@ def preload_all_tracks(
         | Callable[[], tuple[str, str] | tuple[str, str, str] | None]
         | None
     ) = None,
+    *,
+    asset_dir: Path | None = None,
 ) -> list[tuple[str, str, str, int]]:
     """Warm every ``SUITES x STYLES x TRACKS`` track, live priority combo first.
 
@@ -2562,7 +2653,9 @@ def preload_all_tracks(
         scheduled.add(key)
         if (suite, style, track, sample_rate) in _TRACK_CACHE:
             return
-        preload_track(style, track, sample_rate, cache_dir, suite=suite)
+        preload_track(
+            style, track, sample_rate, cache_dir, suite=suite, asset_dir=asset_dir
+        )
         completed.append((suite, style, track, sample_rate))
 
     for _ in range(len(SUITES) * len(STYLES) * len(TRACKS)):
@@ -2585,6 +2678,27 @@ def preload_all_tracks(
                 _take(key)
 
     return completed
+
+
+def synth_combo_step(level: int, sample_rate: int = SAMPLE_RATE) -> array.array:
+    """Render a short pitch-escalating chime for a combo step-up.
+
+    ``level`` is clamped to 1..7; each step raises the fundamental pitch by a
+    whole tone from A4, so higher levels have a higher peak pitch. Uses only the
+    standard library and returns mono signed-16-bit PCM.
+    """
+    level = max(1, min(7, int(level)))
+    midi = 69 + (level - 1) * 2
+    sample_rate = int(sample_rate)
+    samples = _tone(
+        [_hz(midi)],
+        0.09,
+        sample_rate,
+        waveform="triangle",
+        volume=0.30,
+        release=0.03,
+    )
+    return _clamp(samples)
 
 
 def synth_sfx(name: str, sample_rate: int = SAMPLE_RATE) -> array.array:
@@ -2619,6 +2733,7 @@ class SoundFX:
         suite: str = DEFAULT_SUITE,
         defer_missing_tracks: bool = False,
         track_sample_rate: int = SAMPLE_RATE,
+        asset_dir: Path | None = None,
     ) -> None:
         if style not in STYLES:
             raise ValueError(f"unknown style: {style!r}")
@@ -2631,11 +2746,13 @@ class SoundFX:
         self._suite = suite
         self._defer_missing_tracks = bool(defer_missing_tracks)
         self._track_sample_rate = int(track_sample_rate)
+        self._asset_dir = Path(asset_dir) if asset_dir is not None else None
         self._enabled = False
         self._current_track: str | None = None
         self._playing: pygame.mixer.Sound | None = None
         self._music_channel: pygame.mixer.Channel | None = None
         self._sfx_sounds: dict[str, pygame.mixer.Sound] = {}
+        self._combo_sounds: dict[int, pygame.mixer.Sound] = {}
         self._track_sounds: dict[tuple[str, str, str], pygame.mixer.Sound] = {}
 
     @property
@@ -2671,6 +2788,7 @@ class SoundFX:
         self._music_channel = None
         self._playing = None
         self._sfx_sounds = {}
+        self._combo_sounds = {}
         self._track_sounds = {}
         try:
             if not pygame.get_init():
@@ -2687,6 +2805,7 @@ class SoundFX:
             self._music_channel = None
             self._playing = None
             self._sfx_sounds = {}
+            self._combo_sounds = {}
             self._track_sounds = {}
             return
         self._music_channel = music_channel
@@ -2795,6 +2914,25 @@ class SoundFX:
         except pygame.error:
             self._enabled = False
 
+    def play_combo_step(self, level: int) -> None:
+        """Play the pitch-escalating combo chime; a safe no-op without audio."""
+        if not self._enabled or self.muted:
+            return
+        level = max(1, min(7, int(level)))
+        sound = self._combo_sounds.get(level)
+        if sound is None:
+            try:
+                sound = self._to_sound(synth_combo_step(level))
+            except pygame.error:
+                self._enabled = False
+                return
+            self._combo_sounds[level] = sound
+        try:
+            sound.set_volume(self.sfx_volume)
+            sound.play()
+        except pygame.error:
+            self._enabled = False
+
     def _start_current(self) -> None:
         if not self._enabled or self.muted or self._current_track is None:
             return
@@ -2834,9 +2972,18 @@ class SoundFX:
         if sound is not None:
             return sound
         if self._defer_missing_tracks:
-            samples = _TRACK_CACHE.get(
-                (self._suite, self._style, name, self._track_sample_rate)
-            )
+            cache_key = (self._suite, self._style, name, self._track_sample_rate)
+            samples = _TRACK_CACHE.get(cache_key)
+            if samples is None and self._asset_dir is not None:
+                samples = _load_track_asset(
+                    self._suite,
+                    self._style,
+                    name,
+                    self._track_sample_rate,
+                    self._asset_dir,
+                )
+                if samples is not None:
+                    _TRACK_CACHE[cache_key] = samples
             if samples is None:
                 return None
             sound = self._to_sound(samples)
@@ -2855,3 +3002,93 @@ class SoundFX:
                 stereo.append(sample)
             return pygame.mixer.Sound(buffer=stereo.tobytes())
         return pygame.mixer.Sound(buffer=samples.tobytes())
+
+
+def _write_wav_atomic(path: Path, samples: array.array, sample_rate: int) -> str:
+    """Write mono signed-16-bit PCM to ``path`` atomically; return frame sha256.
+
+    The payload is written to ``<path>.tmp`` and then moved into place with
+    ``os.replace``, so a partial build never leaves a truncated WAV behind.
+    """
+    raw = array.array("h", samples)
+    if sys.byteorder != "little":
+        raw.byteswap()
+    blob = raw.tobytes()
+    tmp = path.with_name(path.name + ".tmp")
+    with wave.open(str(tmp), "wb") as handle:
+        handle.setnchannels(1)
+        handle.setsampwidth(2)
+        handle.setframerate(int(sample_rate))
+        handle.writeframes(blob)
+    os.replace(tmp, path)
+    return hashlib.sha256(blob).hexdigest()
+
+
+def build_assets(
+    output_dir: Path = ASSETS_AUDIO_DIR, *, sample_rate: int = SAMPLE_RATE
+) -> Path:
+    """Render all suite/style/track loops to WAVs and write ``manifest.json``.
+
+    Each WAV is written atomically and the manifest is written last, so an
+    interrupted build leaves no manifest and the loader safely falls back to
+    synthesis. No pygame mixer is initialized; this runs headless. Returns the
+    manifest path.
+    """
+    output_dir = Path(output_dir)
+    sample_rate = int(sample_rate)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    entries: dict[str, dict[str, object]] = {}
+    for suite in SUITES:
+        for style in STYLES:
+            for track in TRACKS:
+                samples = synth_track(style, track, sample_rate, suite=suite)
+                name = f"{suite}-{style}-{track}.wav"
+                digest = _write_wav_atomic(output_dir / name, samples, sample_rate)
+                entries[f"{suite}/{style}/{track}"] = {
+                    "file": name,
+                    "nframes": len(samples),
+                    "sha256": digest,
+                }
+    manifest = {
+        "format": ASSET_FORMAT,
+        "generator": "src.render.sound_fx",
+        "source_sha256": _source_digest().hex(),
+        "sample_rate": sample_rate,
+        "channels": 1,
+        "sample_width": 2,
+        "entries": entries,
+    }
+    manifest_path = output_dir / MANIFEST_NAME
+    tmp = manifest_path.with_name(manifest_path.name + ".tmp")
+    tmp.write_text(json.dumps(manifest, sort_keys=True), encoding="utf-8")
+    os.replace(tmp, manifest_path)
+    return manifest_path
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Command-line entry point; ``--build-assets`` renders the asset bundle."""
+    parser = argparse.ArgumentParser(
+        prog="python -m src.render.sound_fx",
+        description="Render deterministic soundtrack WAV assets and a manifest.",
+    )
+    parser.add_argument(
+        "--build-assets",
+        action="store_true",
+        help="write all suite/style/track WAVs plus manifest.json",
+    )
+    parser.add_argument(
+        "--output-dir",
+        type=Path,
+        default=ASSETS_AUDIO_DIR,
+        help=f"destination directory (default: {ASSETS_AUDIO_DIR})",
+    )
+    args = parser.parse_args(argv)
+    if not args.build_assets:
+        parser.print_help(sys.stderr)
+        return 2
+    print(build_assets(args.output_dir))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

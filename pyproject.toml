@@ -1,6 +1,6 @@
 [project]
 name = "ranarama-remake"
-version = "0.1.0"
+version = "1.0.0"
 description = "Modern Python 3.12+ / pygame-ce remake of Graftgold's 1987 Ranarama"
 requires-python = ">=3.12"
 dependencies = [

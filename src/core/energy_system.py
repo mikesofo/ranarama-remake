@@ -23,6 +23,7 @@ class EnergyLoadoutState:
     max_energy: float = 100.0
     game_over: bool = False
     health_multiplier: float = 1.0
+    drain_multiplier: float = 1.0
 
     def __post_init__(self) -> None:
         power_spell = self.spells_db[self.equipped["power"]]
@@ -57,9 +58,11 @@ class EnergyLoadoutState:
         base = self.total_passive_drain
         supply = max(0.5, self.supply_rating)
         if base <= supply:
-            return base * 0.55
-        overload = base - supply
-        return base * 0.55 + (overload ** 1.35) * 0.85
+            drain = base * 0.55
+        else:
+            overload = base - supply
+            drain = base * 0.55 + (overload ** 1.35) * 0.85
+        return max(0.0, drain * self.drain_multiplier)
 
     @property
     def drain_rating(self) -> DrainRating:

@@ -231,6 +231,7 @@ class PlayerSimState:
     facing_x: float = 0.0
     facing_y: float = -1.0
     speed: float = 135.0
+    speed_multiplier: float = 1.0
     fire_cooldown: float = 0.0
     invuln_timer: float = 0.0
     foolsbane_timer: float = 0.0
@@ -252,6 +253,7 @@ class SimEvents:
     room_changed: bool = False
     minions_killed: int = 0
     nests_destroyed: int = 0
+    wall_hits: list[tuple[float, float]] = field(default_factory=list)
 
 
 def _dist_sq(ax: float, ay: float, bx: float, by: float) -> float:
@@ -276,6 +278,7 @@ def step_room_simulation(
     rng: random.Random,
     dt: float,
     practice: bool = False,
+    score_multiplier: float = 1.0,
 ) -> SimEvents:
     """Advances one deterministic simulation tick in the active room."""
     events = SimEvents()
@@ -292,7 +295,7 @@ def step_room_simulation(
     if mag > 0.0:
         nx, ny = move_x / mag, move_y / mag
         player.facing_x, player.facing_y = nx, ny
-        step = player.speed * dt
+        step = player.speed * player.speed_multiplier * dt
         player.x, player.y = move_circle_with_slide(
             player.x, player.y, nx * step, ny * step, PLAYER_RADIUS, walls
         )
@@ -324,6 +327,7 @@ def step_room_simulation(
         proj.remaining_range -= step_dist
 
         if _segment_hits_any(prev_x, prev_y, proj.x, proj.y, walls):
+            events.wall_hits.append((proj.x, proj.y))
             proj.alive = False
             continue
 
@@ -347,7 +351,7 @@ def step_room_simulation(
                 if minion.hp <= 0.0:
                     minion.alive = False
                     events.minions_killed += 1
-                    player.score += 25
+                    player.score += round(25 * score_multiplier)
                 if not proj.alive:
                     break
 

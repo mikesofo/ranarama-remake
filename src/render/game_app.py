@@ -4,11 +4,20 @@ import math
 import random
 import threading
 from dataclasses import dataclass
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 import pygame
 
+from src import package_version
+from src.core.aura import AuraState, determine_aura
+from src.core.combo import ComboState
+from src.core.daily import (
+    DAILY_DIFFICULTY,
+    daily_label,
+    daily_seed,
+    daily_utc_date,
+)
 from src.core.data_loader import load_levels, load_spells
 from src.core.difficulty import (
     DIFFICULTIES,
@@ -30,6 +39,16 @@ from src.core.dungeon_gen import (
 )
 from src.core.energy_system import EnergyLoadoutState
 from src.core.grimoire import GRIMOIRE_SECTIONS
+from src.core.hazards import (
+    DORMANT,
+    SIGIL_RADIUS,
+    SIGIL_WARNING_SECONDS,
+    WARNING,
+    cracked_wall_cells,
+    mitigation_multiplier,
+    tick_sigils,
+)
+from src.core.minimap import MinimapView, build_minimap
 from src.core.practice import PRACTICE_SPAWN_INTERVAL_MIN, practice_runes
 from src.core.save_system import (
     DEFAULT_SAVE_PATH,
@@ -52,9 +71,17 @@ from src.core.settings import (
     save_settings,
 )
 from src.render.hud_renderer import HudRenderer
+from src.render.input_devices import (
+    DEADZONE,
+    axis_movement,
+    dpad_movement,
+    joystick_count,
+    key_for_button,
+)
 from src.render.menu_renderer import MenuRenderer
 from src.render.overlay_renderer import CATEGORIES, OverlayRenderer
 from src.render.sound_fx import (
+    ASSETS_AUDIO_DIR,
     DEFAULT_CACHE_DIR,
     SAMPLE_RATE,
     SUITES,
@@ -116,6 +143,10 @@ _TIER_COLORS: tuple[tuple[int, int, int], ...] = (
 # on the flagstones and their body never overdraws the wall-top band.
 ENTITY_FOOT_OFFSET: int = 8
 
+# Projectile impacts within this distance of a cracked secret-wall cell puff dust.
+WALL_DUST_RADIUS: float = 40.0
+WALL_DUST_COLOUR: tuple[int, int, int] = (148, 144, 138)
+
 
 @dataclass(slots=True)
 class _Particle:
@@ -153,6 +184,7 @@ class GameApp:
         preload_audio: bool | None = None,
         audio_sample_rate: int = SAMPLE_RATE,
         audio_cache_dir: Path | None = DEFAULT_CACHE_DIR,
+        audio_asset_dir: Path | None = None,
     ) -> None:
         if not pygame.get_init():
             pygame.init()
@@ -160,6 +192,15 @@ class GameApp:
         preload_audio = (not headless) if preload_audio is None else bool(preload_audio)
         self._preload_thread: threading.Thread | None = None
         self.headless = bool(headless)
+        if audio_asset_dir is not None:
+            resolved_asset_dir: Path | None = Path(audio_asset_dir)
+        elif (
+            int(audio_sample_rate) == SAMPLE_RATE
+            and audio_cache_dir == DEFAULT_CACHE_DIR
+        ):
+            resolved_asset_dir = ASSETS_AUDIO_DIR
+        else:
+            resolved_asset_dir = None
 
         flags = 0 if headless else (pygame.SCALED | pygame.RESIZABLE)
         self.screen = pygame.display.set_mode((LOGICAL_W, LOGICAL_H), flags)
@@ -183,6 +224,7 @@ class GameApp:
             suite=self.settings.music_suite,
             defer_missing_tracks=preload_audio,
             track_sample_rate=int(audio_sample_rate),
+            asset_dir=resolved_asset_dir,
         )
         self.sound.init()
         self.sound.set_style(self.settings.music_style)
@@ -195,6 +237,10 @@ class GameApp:
         self.font_sm = pygame.font.SysFont("monospace", 11, bold=True)
         self.font_md = pygame.font.SysFont("monospace", 15, bold=True)
         self.font_xl = pygame.font.SysFont("monospace", 32, bold=True)
+
+        self._joysticks: list[pygame.joystick.Joystick] = []
+        self._joy_axis_dir: dict[int, int] = {}
+        self._init_joysticks()
 
         self.seed_input = str(master_seed)
         self.status_banner = ""
@@ -220,12 +266,16 @@ class GameApp:
         self.run_time = 0.0
         self._run_recorded = False
         self.is_practice = False
+        self.is_daily: bool = False
+        self.daily_label: str | None = None
+        self._run_date: date = date.today()
         self.practice_spell_idx = 0
 
         self._init_new_run(master_seed)
         show_title = (not headless) if start_on_title is None else start_on_title
         self.mode = "TITLE" if show_title else "EXPLORE"
         self.ticks = 0
+        self.ui_tick = 0
         self.last_dt = 0.0
         self.running = True
         self._continue_available = self._has_valid_save()
@@ -233,20 +283,21 @@ class GameApp:
         if preload_audio:
             self._preload_thread = threading.Thread(
                 target=self._preload_audio_worker,
-                args=(int(audio_sample_rate), audio_cache_dir),
+                args=(int(audio_sample_rate), audio_cache_dir, resolved_asset_dir),
                 name="audio-preload",
                 daemon=True,
             )
             self._preload_thread.start()
 
     def _preload_audio_worker(
-        self, sample_rate: int, cache_dir: Path | None
+        self, sample_rate: int, cache_dir: Path | None, asset_dir: Path | None
     ) -> None:
         """Warm every style/track buffer off the main thread; fail silently."""
         try:
             preload_all_tracks(
                 sample_rate=sample_rate,
                 cache_dir=cache_dir,
+                asset_dir=asset_dir,
                 priority=lambda: (
                     self.sound.suite,
                     self.sound.style,
@@ -278,6 +329,8 @@ class GameApp:
                 track = "title"
             else:
                 track = "ritual" if self._pause_return_mode == "RITUAL" else "dungeon"
+        elif self.mode == "ABOUT":
+            track = "title"
         else:
             track = "dungeon"
         self.sound.play_track(track)
@@ -322,6 +375,7 @@ class GameApp:
 
     def _enter_title(self) -> None:
         self._reset_transient_state()
+        self.difficulty = self.settings.difficulty
         self.mode = "TITLE"
         self.title_sel = 0
         self._continue_available = self._has_valid_save()
@@ -345,6 +399,20 @@ class GameApp:
             for gen in room.generators:
                 gen.spawn_timer = PRACTICE_SPAWN_INTERVAL_MIN
         self.practice_spell_idx = 0
+        self.sound.play_sfx("glyph_activate")
+        self.mode = "EXPLORE"
+        self._sync_audio_track()
+
+    def _start_daily_challenge(self) -> None:
+        self.difficulty = DAILY_DIFFICULTY
+        now = datetime.now(UTC)
+        label = daily_label(now)
+        run_date = daily_utc_date(now)
+        seed = daily_seed(now)
+        self._init_new_run(seed)
+        self.is_daily = True
+        self.daily_label = label
+        self._run_date = run_date
         self.sound.play_sfx("glyph_activate")
         self.mode = "EXPLORE"
         self._sync_audio_track()
@@ -376,12 +444,16 @@ class GameApp:
             self._load_saved_run()
         elif action == "practice":
             self._start_practice()
+        elif action == "daily":
+            self._start_daily_challenge()
         elif action == "options":
             self._open_options("TITLE")
         elif action == "scoreboard":
             self._open_scoreboard("TITLE")
         elif action == "grimoire":
             self._open_grimoire("TITLE")
+        elif action == "about":
+            self._enter_about()
         elif action == "exit":
             self.request_exit()
 
@@ -439,6 +511,25 @@ class GameApp:
         self.mode = self._grimoire_return_mode
         self._sync_audio_track()
 
+    def _enter_about(self) -> None:
+        self.mode = "ABOUT"
+        self._sync_audio_track()
+
+    def _close_about(self) -> None:
+        self.mode = "TITLE"
+        self._sync_audio_track()
+
+    def _handle_about_key(self, event: pygame.event.Event) -> None:
+        if event.key in (pygame.K_ESCAPE, pygame.K_RETURN, pygame.K_KP_ENTER):
+            self._close_about()
+
+    def _draw_about(self) -> dict[str, pygame.Rect]:
+        return self.menu.draw_about(
+            self.screen,
+            version=package_version(),
+            tick=self.ui_tick,
+        )
+
     def _cycle_grimoire_section(self, delta: int) -> None:
         self.grimoire_section_idx = (
             self.grimoire_section_idx + delta
@@ -471,6 +562,7 @@ class GameApp:
             GRIMOIRE_SECTIONS,
             self.grimoire_section_idx,
             self.grimoire_entry_sel,
+            tick=self.ui_tick,
         )
 
     def _options_rows(self):
@@ -699,6 +791,23 @@ class GameApp:
         self.sorcery_cat_idx = 0
         self.sorcery_tier_idx = 0
         self.travel_sel_idx = 0
+        self.combo = ComboState()
+        self.aura: AuraState = determine_aura(self.loadout)
+        self.player.speed_multiplier = self.aura.speed_multiplier
+        self.loadout.drain_multiplier = self.aura.drain_multiplier
+        self.minimap: MinimapView = build_minimap(
+            self.current_level, self.player.room_coord
+        )
+        self._minimap_coord: tuple[int, int] = self.player.room_coord
+
+    def _refresh_minimap(self) -> None:
+        self.minimap = build_minimap(self.current_level, self.player.room_coord)
+        self._minimap_coord = self.player.room_coord
+
+    def _open_minimap(self) -> None:
+        self._refresh_minimap()
+        self.mode = "MINIMAP"
+        self._sync_audio_track()
 
     def _init_new_run(self, master_seed: int) -> None:
         self.master_seed = master_seed
@@ -723,6 +832,9 @@ class GameApp:
         self.last_score_index = None
         self.last_score_entry = None
         self.is_practice = False
+        self.is_daily = False
+        self.daily_label = None
+        self._run_date = date.today()
         self.practice_spell_idx = 0
         self._reset_transient_state()
 
@@ -899,6 +1011,7 @@ class GameApp:
             editing_word=editing,
             word_slots=slots,
             word_cursor=cursor,
+            tick=self.ui_tick,
         )
 
     def _draw_summary(self) -> dict[str, pygame.Rect]:
@@ -911,6 +1024,7 @@ class GameApp:
             multiplier=tier.score_multiplier,
             difficulty_label=tier.label,
             score_index=self.last_score_index,
+            daily_label=self.daily_label,
         )
 
     def _handle_mouse(self, event: pygame.event.Event) -> None:
@@ -920,7 +1034,7 @@ class GameApp:
         if self.mode == "TITLE":
             items = self._title_items()
             rects = self.menu.draw_title(
-                self.screen, items, self.title_sel, self.seed_input
+                self.screen, items, self.title_sel, self.seed_input, tick=self.ui_tick
             )
             for idx, (_label, action) in enumerate(items):
                 if rects[action].collidepoint(pos):
@@ -929,7 +1043,9 @@ class GameApp:
                     return
         elif self.mode == "PAUSE":
             items = self._pause_items()
-            rects = self.menu.draw_pause(self.screen, items, self.pause_sel)
+            rects = self.menu.draw_pause(
+                self.screen, items, self.pause_sel, tick=self.ui_tick
+            )
             for idx, (_label, action) in enumerate(items):
                 if rects[action].collidepoint(pos):
                     self.pause_sel = idx
@@ -950,6 +1066,7 @@ class GameApp:
                 self.screen,
                 load_high_scores(self.scores_path),
                 highlight=self.last_score_index,
+                tick=self.ui_tick,
             )
             if rects["back"].collidepoint(pos):
                 self._close_scoreboard()
@@ -964,6 +1081,11 @@ class GameApp:
             if rects["back"].collidepoint(pos):
                 self._close_grimoire()
             return
+        elif self.mode == "ABOUT":
+            rects = self._draw_about()
+            if rects["back"].collidepoint(pos):
+                self._close_about()
+            return
         elif self.mode in ("GAME_OVER", "VICTORY"):
             rects = self._draw_summary()
             if rects["scoreboard"].collidepoint(pos):
@@ -973,9 +1095,96 @@ class GameApp:
             elif rects["exit"].collidepoint(pos):
                 self.request_exit()
 
+    def _init_joysticks(self) -> None:
+        try:
+            if not pygame.joystick.get_init():
+                pygame.joystick.init()
+            count = joystick_count()
+        except (pygame.error, AttributeError, RuntimeError):
+            count = 0
+        for index in range(count):
+            try:
+                stick = pygame.joystick.Joystick(index)
+            except (pygame.error, AttributeError, RuntimeError):
+                continue
+            self._joysticks.append(stick)
+
+    def _emit_key(self, key: int) -> None:
+        self.handle_event(
+            pygame.event.Event(pygame.KEYDOWN, key=key, mod=0, unicode="")
+        )
+
+    def _dispatch_hat(self, value) -> None:
+        try:
+            x, y = value
+        except (TypeError, ValueError):
+            return
+        if x < 0:
+            self._emit_key(pygame.K_LEFT)
+        elif x > 0:
+            self._emit_key(pygame.K_RIGHT)
+        if y > 0:
+            self._emit_key(pygame.K_UP)
+        elif y < 0:
+            self._emit_key(pygame.K_DOWN)
+
+    def _dispatch_axis(self, axis: int, value: float) -> None:
+        if axis not in (0, 1):
+            return
+        if abs(value) < DEADZONE:
+            sign = 0
+        elif axis == 0:
+            sign = 1 if value > 0 else -1
+        else:
+            sign = -1 if value < 0 else 1
+        if sign == self._joy_axis_dir.get(axis, 0):
+            return
+        self._joy_axis_dir[axis] = sign
+        if sign == 0:
+            return
+        if axis == 0:
+            self._emit_key(pygame.K_RIGHT if sign > 0 else pygame.K_LEFT)
+        else:
+            self._emit_key(pygame.K_DOWN if sign > 0 else pygame.K_UP)
+
+    def _joystick_input(self) -> tuple[float, float, bool]:
+        move_x = 0.0
+        move_y = 0.0
+        fire = False
+        for stick in self._joysticks:
+            try:
+                axes = [stick.get_axis(0), stick.get_axis(1)]
+                ax, ay = axis_movement(axes)
+                hat_x, hat_y = (0.0, 0.0)
+                if stick.get_numhats() > 0:
+                    hat_x, hat_y = dpad_movement(stick.get_hat(0))
+                if stick.get_numbuttons() > 0 and stick.get_button(0):
+                    fire = True
+            except pygame.error:
+                continue
+            move_x += ax + hat_x
+            move_y += ay + hat_y
+        return (move_x, move_y, fire)
+
     def handle_event(self, event: pygame.event.Event) -> None:
         if event.type == pygame.QUIT:
             self.request_exit()
+            return
+        if event.type == pygame.JOYBUTTONDOWN:
+            button = getattr(event, "button", -1)
+            key = key_for_button(button)
+            if button == 1 and self.mode != "EXPLORE":
+                key = pygame.K_ESCAPE
+            if key is not None:
+                self._emit_key(key)
+            return
+        if event.type == pygame.JOYHATMOTION:
+            self._dispatch_hat(getattr(event, "value", (0, 0)))
+            return
+        if event.type == pygame.JOYAXISMOTION:
+            self._dispatch_axis(
+                int(getattr(event, "axis", -1)), float(getattr(event, "value", 0.0))
+            )
             return
         if event.type == pygame.MOUSEBUTTONDOWN:
             self._handle_mouse(event)
@@ -1009,12 +1218,22 @@ class GameApp:
             self.sound.toggle_mute()
             return
 
+        if self.mode == "ABOUT":
+            self._handle_about_key(event)
+            return
+
         if self.mode == "TITLE":
             self._handle_title_key(event)
             return
 
         if self.mode == "PAUSE":
             self._handle_pause_key(event)
+            return
+
+        if self.mode == "MINIMAP":
+            if key in (pygame.K_m, pygame.K_ESCAPE):
+                self.mode = "EXPLORE"
+                self._sync_audio_track()
             return
 
         if self.mode in ("GAME_OVER", "VICTORY"):
@@ -1103,6 +1322,7 @@ class GameApp:
                 self.player.y = PLAYFIELD_H * 0.5
                 self.projectiles.clear()
                 self.sound.play_sfx("glyph_activate")
+                self._refresh_minimap()
                 self.mode = "EXPLORE"
             return
 
@@ -1115,6 +1335,10 @@ class GameApp:
             name = self.spells_db[wheel[self.practice_spell_idx]]["name"]
             self.sound.play_sfx("glyph_activate")
             self._set_banner(f"EQUIPPED {name.upper()}")
+            return
+
+        if self.mode == "EXPLORE" and key == pygame.K_m:
+            self._open_minimap()
             return
 
         if key in (pygame.K_e, pygame.K_RETURN):
@@ -1153,6 +1377,9 @@ class GameApp:
             self._set_banner("SAVED QUEST COULD NOT BE RESTORED")
             return False
         self.is_practice = False
+        self.is_daily = False
+        self.daily_label = None
+        self._run_date = date.today()
         self._reset_transient_state()
         self._seed_rngs(self.master_seed)
         self.run_time = 0.0
@@ -1174,10 +1401,13 @@ class GameApp:
     def step(self, dt: float) -> None:
         dt = self._clamp_dt(dt)
         self.last_dt = dt
+        self.ui_tick += 1
         self._sync_audio_track()
         if self.mode in self._RUN_TIME_MODES:
             self.run_time += dt
         if self.mode == "PAUSE":
+            return
+        if self.mode == "MINIMAP":
             return
         self.ticks += 1
         if self.status_timer > 0.0:
@@ -1185,7 +1415,7 @@ class GameApp:
         self._update_particles(dt)
         self._update_popups(dt)
 
-        if self.mode in ("TITLE", "GAME_OVER", "VICTORY", "OPTIONS", "SCOREBOARD", "GRIMOIRE"):
+        if self.mode in ("TITLE", "GAME_OVER", "VICTORY", "OPTIONS", "SCOREBOARD", "GRIMOIRE", "ABOUT"):
             return
 
         if self.mode == "RITUAL" and self.ritual is not None:
@@ -1199,6 +1429,10 @@ class GameApp:
         if self.mode != "EXPLORE":
             return
 
+        self.aura = determine_aura(self.loadout)
+        self.player.speed_multiplier = self.aura.speed_multiplier
+        self.loadout.drain_multiplier = self.aura.drain_multiplier
+
         keys = pygame.key.get_pressed()
         mx = float(keys[pygame.K_RIGHT] or keys[pygame.K_d]) - float(
             keys[pygame.K_LEFT] or keys[pygame.K_a]
@@ -1207,6 +1441,12 @@ class GameApp:
             keys[pygame.K_UP] or keys[pygame.K_w]
         )
         fire = bool(keys[pygame.K_SPACE] or keys[pygame.K_z])
+
+        joy_mx, joy_my, joy_fire = self._joystick_input()
+        if joy_mx or joy_my:
+            mx = max(-1.0, min(1.0, mx + joy_mx))
+            my = max(-1.0, min(1.0, my + joy_my))
+        fire = fire or joy_fire
 
         weapon_stats = self.loadout.get_spell("offensive")
         p_tier = int(weapon_stats["tier"])
@@ -1222,7 +1462,14 @@ class GameApp:
             rng=self.rng,
             dt=dt,
             practice=self.is_practice,
+            score_multiplier=self.combo.multiplier,
         )
+
+        if (
+            self.player.room_coord != self._minimap_coord
+            or self.minimap.level_index != self.current_level_idx
+        ):
+            self._refresh_minimap()
 
         self.player_moving = (mx * mx + my * my) > 0.0
         if self.player_moving:
@@ -1284,6 +1531,46 @@ class GameApp:
             self.loadout.apply_damage(events.damage_taken)
             self._spawn_burst(self.player.x, self.player.y, (240, 64, 64), count=10, speed=85.0)
 
+        room = self.current_level.rooms[self.player.room_coord]
+        if events.wall_hits:
+            crack_centres = [
+                cell_center(col, row) for col, row in cracked_wall_cells(room)
+            ]
+            for hx, hy in events.wall_hits:
+                if any(
+                    (hx - cx) ** 2 + (hy - cy) ** 2 <= WALL_DUST_RADIUS**2
+                    for cx, cy in crack_centres
+                ):
+                    self._spawn_burst(
+                        hx, hy, WALL_DUST_COLOUR, count=6, speed=38.0, life=0.35
+                    )
+        def_tier = int(self.loadout.get_spell("defensive").get("tier", 0))
+        effect_tier = int(self.loadout.get_spell("effect").get("tier", 0))
+        sigil_events = tick_sigils(
+            room.sigils,
+            self.player,
+            dt,
+            damage_multiplier=mitigation_multiplier(def_tier, effect_tier),
+            invuln=self.player.invuln_timer > 0.0,
+        )
+        if sigil_events.damage > 0.0:
+            self.sound.play_sfx("player_hurt")
+            self.loadout.apply_damage(sigil_events.damage)
+            self.player.invuln_timer = max(self.player.invuln_timer, 0.65)
+            self.combo.register_player_damage()
+            self._spawn_burst(
+                self.player.x, self.player.y, (192, 80, 224), count=12, speed=95.0
+            )
+
+        stepped = False
+        for _ in range(events.minions_killed):
+            stepped = self.combo.register_minion_defeat() or stepped
+        if events.damage_taken > 0.0:
+            self.combo.register_player_damage()
+        if stepped:
+            self.sound.play_combo_step(self.combo.chime_level())
+        self.combo.tick(dt)
+
         self.loadout.tick_passive(dt)
         if self.loadout.game_over:
             self.sound.play_sfx("player_hurt")
@@ -1324,7 +1611,8 @@ class GameApp:
             ),
             depth=self.current_level_idx + 1,
             clear_time=round(self.run_time, 2),
-            date=date.today().isoformat(),
+            date=self._run_date.isoformat(),
+            is_daily=self.is_daily,
         )
         _scores, index = record_high_score(
             self.scores_path, entry, is_practice=self.is_practice
@@ -1340,7 +1628,9 @@ class GameApp:
         self.sound.play_sfx("ritual_win")
         room = self.current_level.rooms[self.player.room_coord]
         scatter_warlock_runes(room, self.ritual.warlock.x, self.ritual.warlock.y, self.rng)
-        self.player.score += 500 * self.ritual.warlock.tier
+        self.player.score += self.combo.scaled_points(500 * self.ritual.warlock.tier)
+        if self.combo.register_banish():
+            self.sound.play_combo_step(self.combo.chime_level())
         self.ritual = None
         self.projectiles.clear()
 
@@ -1600,6 +1890,85 @@ class GameApp:
         overlay.fill((176, 214, 255, alpha))
         self.screen.blit(overlay, rect.topleft)
 
+    def _draw_cracked_walls(self, room) -> None:
+        """Subtle deterministic crack lines on stonework hiding secret doors."""
+        for col, row in sorted(cracked_wall_cells(room)):
+            ox = int(col * TILE)
+            oy = int(GRID_ORIGIN_Y + row * TILE)
+            rng = random.Random((col * 92821) ^ (row * 68917) ^ 0xC0FFEE)
+            for _ in range(3):
+                x = rng.randint(4, 27)
+                y = rng.randint(4, 27)
+                points = [(ox + x, oy + y)]
+                for _ in range(3):
+                    x = max(2, min(29, x + rng.randint(-7, 7)))
+                    y = max(2, min(29, y + rng.randint(-7, 7)))
+                    points.append((ox + x, oy + y))
+                pygame.draw.lines(self.screen, (26, 20, 15), False, points, 1)
+                pygame.draw.lines(
+                    self.screen,
+                    (86, 74, 60),
+                    False,
+                    [(px + 1, py + 1) for px, py in points],
+                    1,
+                )
+
+    def _blit_sigil_ring(
+        self,
+        cx: int,
+        cy: int,
+        radius: int,
+        colour: tuple[int, int, int],
+        alpha: float,
+        width: int = 1,
+    ) -> None:
+        if radius <= 0 or alpha <= 0:
+            return
+        size = radius * 2 + 4
+        surf = pygame.Surface((size, size), pygame.SRCALPHA)
+        pygame.draw.circle(
+            surf, (*colour, min(255, int(alpha))), (size // 2, size // 2), radius, width
+        )
+        self.screen.blit(surf, surf.get_rect(center=(cx, cy)))
+
+    def _draw_sigils(self, room) -> None:
+        """Dormant rune, warning ring and bright active pulse for cursed sigils."""
+        for sigil in room.sigils:
+            cx, cy = int(sigil.x), int(sigil.y)
+            if sigil.phase == DORMANT:
+                fade = 0.5 + 0.5 * math.sin(self.ticks * 0.06)
+                self._blit_sigil_ring(
+                    cx,
+                    cy,
+                    max(1, int(SIGIL_RADIUS * 0.42)),
+                    (96, 72, 132),
+                    36 + 22 * fade,
+                    1,
+                )
+            elif sigil.phase == WARNING:
+                progress = 1.0 - max(
+                    0.0, min(1.0, sigil.timer / SIGIL_WARNING_SECONDS)
+                )
+                radius = int(SIGIL_RADIUS * (0.35 + 0.65 * progress))
+                alpha = 70 + 150 * progress
+                self._blit_sigil_ring(cx, cy, radius, (232, 112, 248), alpha, 2)
+                self._blit_sigil_ring(
+                    cx, cy, max(1, radius - 3), (255, 180, 255), alpha * 0.5, 1
+                )
+            else:
+                pulse = 0.5 + 0.5 * math.sin(self.ticks * 0.45)
+                radius = max(1, int(SIGIL_RADIUS * (0.85 + 0.15 * pulse)))
+                alpha = 140 + 90 * pulse
+                self._blit_sigil_ring(cx, cy, radius, (255, 236, 255), alpha, 2)
+                fill = pygame.Surface((radius * 2, radius * 2), pygame.SRCALPHA)
+                pygame.draw.circle(
+                    fill,
+                    (220, 120, 255, min(255, int(alpha) // 3)),
+                    (radius, radius),
+                    radius,
+                )
+                self.screen.blit(fill, fill.get_rect(center=(cx, cy)))
+
     def _render_dungeon(self, room) -> None:
         level = self.current_level_idx
         self.screen.fill((42, 34, 28))
@@ -1619,6 +1988,9 @@ class GameApp:
         for strip in self._wall_shadow_strips(room):
             shadow = self.sprites.build_wall_shadow_strip(strip.width, strip.height)
             self.screen.blit(shadow, (strip.x, strip.y))
+
+        # Faint cracks betray the stonework concealing a secret door.
+        self._draw_cracked_walls(room)
 
         # Multi-tile rugs are floor overlays blitted at their top-left anchor.
         rug_kinds = {"carpet_rug_2x2", "carpet_runner_h", "carpet_runner_v"}
@@ -1867,6 +2239,26 @@ class GameApp:
                 special_flags=pygame.BLEND_RGBA_ADD,
             )
 
+    def _draw_aura_rings(self) -> None:
+        """Translucent tier-tinted rings pulsing around the player."""
+        if not self.aura.active:
+            return
+        base = self._tier_color(self.aura.tier)
+        size = 96
+        center = size // 2
+        overlay = pygame.Surface((size, size), pygame.SRCALPHA)
+        phase = (self.ticks % 40) / 40.0
+        pulse = math.sin(phase * math.tau)
+        for i in range(3):
+            radius = int(14 + i * 6 + pulse * 3)
+            alpha = max(20, min(140, int(96 - i * 24 + pulse * 18)))
+            pygame.draw.circle(
+                overlay, (*base, alpha), (center, center), radius, 2
+            )
+        self.screen.blit(
+            overlay, (int(self.player.x) - center, int(self.player.y) - center)
+        )
+
     def render(self) -> None:
         if self.mode == "TITLE":
             self._render_title_screen()
@@ -1891,6 +2283,7 @@ class GameApp:
                 self.screen,
                 load_high_scores(self.scores_path),
                 highlight=self.last_score_index,
+                tick=self.ui_tick,
             )
             if self.reset_scores_confirm:
                 prompt = self.font_sm.render(
@@ -1907,8 +2300,14 @@ class GameApp:
             pygame.display.flip()
             return
 
+        if self.mode == "ABOUT":
+            self._draw_about()
+            pygame.display.flip()
+            return
+
         room = self.current_level.rooms[self.player.room_coord]
         self._render_dungeon(room)
+        self._draw_sigils(room)
 
         glyph_frame = (self.ticks // 8) % 4
         for glyph in room.glyphs:
@@ -2009,6 +2408,7 @@ class GameApp:
             )
 
         attacking = self.ticks < self.muzzle_flash_until
+        self._draw_aura_rings()
         p_frames = self.sprites.get_mervyn_dungeon_frames(
             facing=self.facing,
             moving=self.player_moving,
@@ -2081,6 +2481,10 @@ class GameApp:
             difficulty_label=self.difficulty,
             score_multiplier=tier_for(self.difficulty).score_multiplier,
             practice=self.is_practice,
+            daily_label=self.daily_label,
+            combo_multiplier=self.combo.multiplier,
+            aura_tier=self.aura.tier if self.aura.active else 0,
+            minimap=self.minimap,
         )
 
         if self.mode == "RITUAL" and self.ritual is not None:
@@ -2098,9 +2502,11 @@ class GameApp:
             )
         elif self.mode == "TRAVEL":
             self.overlays.draw_travel(self.screen, self.current_level_idx, self.travel_sel_idx)
+        elif self.mode == "MINIMAP":
+            self.overlays.draw_minimap(self.screen, self.minimap)
         elif self.mode == "PAUSE":
             items = self._pause_items()
-            self.menu.draw_pause(self.screen, items, self.pause_sel)
+            self.menu.draw_pause(self.screen, items, self.pause_sel, tick=self.ui_tick)
 
         if self.status_timer > 0.0 and self.status_banner:
             banner = self.font_sm.render(self.status_banner, True, (248, 216, 64))
@@ -2115,23 +2521,30 @@ class GameApp:
 
     def _render_title_screen(self) -> None:
         items = self._title_items()
-        self.menu.draw_title(self.screen, items, self.title_sel, self.seed_input)
-        pygame.draw.rect(
-            self.screen,
-            (72, 232, 232),
-            pygame.Rect(24, 20, LOGICAL_W - 48, LOGICAL_H - 40),
-            2,
+        self.menu.draw_title(
+            self.screen, items, self.title_sel, self.seed_input, tick=self.ui_tick
         )
+
+        footer = self.menu.title_footer_rect
+        if footer is None:
+            footer = pygame.Rect(0, LOGICAL_H - 58, LOGICAL_W, 58)
 
         style_label = "EPIC METAL" if self.sound.style == "metal" else "CHIPTUNE"
         sound_label = "OFF" if self.sound.muted else "ON"
-        lines = [
-            f"[T] MUSIC STYLE: {style_label}",
-            f"[S] SOUND: {sound_label}",
-        ]
-        for idx, line in enumerate(lines):
+        seed_label = self.seed_input if self.seed_input else "(NONE)"
+        line1 = (
+            f"MUSIC SUITE {self.sound.suite}  "
+            f"MUSIC STYLE {style_label}  SOUND {sound_label}"
+        )
+        line2 = (
+            f"SEED {seed_label}  [UP/DOWN] SELECT [ENTER] START "
+            "[R] RANDOM [T] STYLE [S] SOUND"
+        )
+        for idx, line in enumerate((line1, line2)):
             txt = self.font_sm.render(line, True, (176, 188, 212))
-            self.screen.blit(txt, txt.get_rect(centerx=LOGICAL_W // 2, y=286 + idx * 16))
+            self.screen.blit(
+                txt, txt.get_rect(centerx=LOGICAL_W // 2, y=footer.top + 6 + idx * 28)
+            )
 
     def run(self) -> None:
         while self.running:

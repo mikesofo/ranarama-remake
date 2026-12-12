@@ -2337,20 +2337,86 @@ def test_game_app_title_shows_distinct_style_and_sound_rows() -> None:
     app.screen = screen
     app._render_title_screen()
 
-    rects: dict[str, pygame.Rect] = {}
+    footer = app.menu.title_footer_rect
+    assert footer is not None, "draw_title must expose the footer rect"
+    tokens = ("MUSIC SUITE", "MUSIC STYLE", "SOUND", "SEED", "[UP/DOWN]")
+    found: dict[str, pygame.Rect] = {}
     for source_id, rect in screen.records:
+        if not footer.contains(rect):
+            continue
         text = font.by_id.get(source_id)
-        if text and text.startswith("[T] MUSIC STYLE:"):
-            rects["T"] = rect
-        elif text and text.startswith("[S] SOUND:"):
-            rects["S"] = rect
+        if not text:
+            continue
+        for token in tokens:
+            if token in text:
+                found.setdefault(token, rect)
 
-    assert "T" in rects and "S" in rects, "title must render both [T] and [S] control rows"
-    border = pygame.Rect(24, 20, 640 - 48, 360 - 40)
-    for rect in rects.values():
-        assert border.contains(rect), "control rows must stay inside the title border"
-    assert not rects["T"].colliderect(rects["S"]), "control rows must not overlap"
+    for token in tokens:
+        assert token in found, f"title footer must show {token!r}"
+    for token, rect in found.items():
+        assert footer.contains(rect), f"{token!r} must stay inside the footer strip"
+        for button in app.menu.title_button_rects.values():
+            assert not rect.colliderect(button), f"{token!r} must not overlap a button"
     pygame.quit()
+
+
+def test_game_app_about_renders_credits_and_returns_home() -> None:
+    class AboutRecordingSurface(_RecordingSurface):
+        def blit(self, source, dest, area=None, special_flags=0):
+            if isinstance(source, pygame.Surface):
+                rect = dest if isinstance(dest, pygame.Rect) else pygame.Rect(dest, source.get_size())
+                self.records.append((id(source), rect.copy()))
+            return pygame.Surface.blit(self, source, dest, area, special_flags)
+
+    app = GameApp(master_seed=1987, headless=True, start_on_title=True)
+    try:
+        spies = {
+            "font_lg": _FontSpy(app.menu.font_lg),
+            "font_md": _FontSpy(app.menu.font_md),
+            "font_sm": _FontSpy(app.menu.font_sm),
+        }
+        for name, spy in spies.items():
+            setattr(app.menu, name, spy)
+        screen = AboutRecordingSurface()
+        app.screen = screen
+
+        app._activate_title_action("about")
+        assert app.mode == "ABOUT"
+        app.render()
+
+        rendered: dict[str, pygame.Rect] = {}
+        for source_id, rect in screen.records:
+            for spy in spies.values():
+                text = spy.by_id.get(source_id)
+                if text:
+                    rendered[text] = rect
+                    break
+
+        tokens = (
+            "RANARAMA REMAKE",
+            "v1.0.0",
+            "GRAFTGOLD",
+            "HEWSON",
+            "BWV 988",
+            "BWV 565",
+            "BWV 582",
+            "MOUNTAIN KING",
+            "PYGAME-CE",
+            "PROCEDURAL",
+            "DETERMINISTIC",
+            "MICHALIS SOFOPOULOS",
+            "2026",
+        )
+        for token in tokens:
+            assert any(token in text for text in rendered), f"about must render {token!r}"
+        for text, rect in rendered.items():
+            assert 0 <= rect.left and rect.right <= 640, f"{text!r} must stay on-screen"
+            assert 0 <= rect.top and rect.bottom <= 360, f"{text!r} must stay on-screen"
+
+        app.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_ESCAPE))
+        assert app.mode == "TITLE"
+    finally:
+        pygame.quit()
 
 
 def test_game_app_fire_plays_spell_cast(monkeypatch) -> None:
@@ -3551,7 +3617,9 @@ def test_frame_dt_clamp_bounds_advancement(monkeypatch) -> None:
 
     app.step(5.0)
 
-    max_displacement = app.player.speed * app.MAX_FRAME_DT + 1e-6
+    max_displacement = (
+        app.player.speed * app.player.speed_multiplier * app.MAX_FRAME_DT + 1e-6
+    )
     assert app.player.x - start_x <= max_displacement, "large dt must not over-advance player"
     assert app.status_timer >= 0.0, "status_timer must never go negative"
     assert app.status_timer >= 10.0 - app.MAX_FRAME_DT - 1e-6, (

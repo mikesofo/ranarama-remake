@@ -1,12 +1,50 @@
 from __future__ import annotations
 
+import array
+import hashlib
 import json
+import wave
 
 import pygame
 import pytest
 
 from src.core.settings import GameSettings, save_settings
 from src.render.game_app import GameApp
+
+
+def _build_tiny_assets(root, rate):
+    from src.render import sound_fx
+
+    root.mkdir(parents=True, exist_ok=True)
+    samples = array.array("h", [1234] * 8)
+    digest = hashlib.sha256(samples.tobytes()).hexdigest()
+    entries = {}
+    for suite in sound_fx.SUITES:
+        for style in sound_fx.STYLES:
+            for track in sound_fx.TRACKS:
+                name = f"{suite}-{style}-{track}.wav"
+                with wave.open(str(root / name), "wb") as handle:
+                    handle.setnchannels(1)
+                    handle.setsampwidth(2)
+                    handle.setframerate(rate)
+                    handle.writeframes(samples.tobytes())
+                entries[f"{suite}/{style}/{track}"] = {
+                    "file": name,
+                    "nframes": len(samples),
+                    "sha256": digest,
+                }
+    manifest = {
+        "format": sound_fx.ASSET_FORMAT,
+        "generator": "src.render.sound_fx",
+        "source_sha256": sound_fx._source_digest().hex(),
+        "sample_rate": rate,
+        "channels": 1,
+        "sample_width": 2,
+        "entries": entries,
+    }
+    (root / sound_fx.MANIFEST_NAME).write_text(
+        json.dumps(manifest), encoding="utf-8"
+    )
 
 
 def _make_app(tmp_path, *, difficulty=None, ritual_word=None, start_on_title=True):
@@ -240,6 +278,26 @@ def test_pause_freezes_simulation_and_resumes(tmp_path):
         app.pause_sel = 0
         _key(app, pygame.K_RETURN, "\r")
         assert app.mode == "EXPLORE"
+    finally:
+        app.sound.stop_track()
+        pygame.quit()
+
+
+def test_step_advances_ui_tick_even_while_paused(tmp_path):
+    app = _make_app(tmp_path, start_on_title=False)
+    try:
+        start = app.ui_tick
+        app.step(0.1)
+        assert app.ui_tick == start + 1
+
+        _key(app, pygame.K_ESCAPE)
+        assert app.mode == "PAUSE"
+        ticks = app.ticks
+        ui_tick = app.ui_tick
+        for _ in range(3):
+            app.step(0.1)
+        assert app.ticks == ticks, "game ticks stay frozen while paused"
+        assert app.ui_tick == ui_tick + 3, "menu animation advances while paused"
     finally:
         app.sound.stop_track()
         pygame.quit()
@@ -569,6 +627,37 @@ def test_scoreboard_reachable_from_title_and_summary(tmp_path):
         pygame.quit()
 
 
+def test_about_reachable_from_title_and_returns(tmp_path):
+    app = _make_app(tmp_path)
+    try:
+        items = app._title_items()
+        actions = [action for _label, action in items]
+        about_index = actions.index("about")
+
+        app.title_sel = about_index
+        _key(app, pygame.K_RETURN, "\r")
+        assert app.mode == "ABOUT"
+        assert app.sound.current_track == "title"
+
+        _key(app, pygame.K_ESCAPE)
+        assert app.mode == "TITLE"
+
+        app.title_sel = about_index
+        _key(app, pygame.K_RETURN, "\r")
+        assert app.mode == "ABOUT"
+        _key(app, pygame.K_RETURN, "\r")
+        assert app.mode == "TITLE"
+
+        app.title_sel = about_index
+        _key(app, pygame.K_RETURN, "\r")
+        rects = app._draw_about()
+        _click(app, rects["back"])
+        assert app.mode == "TITLE"
+    finally:
+        app.sound.stop_track()
+        pygame.quit()
+
+
 def test_scoreboard_highlights_latest_entry(tmp_path, monkeypatch):
     from src.core.scoreboard import HighScoreEntry, save_high_scores
 
@@ -584,7 +673,7 @@ def test_scoreboard_highlights_latest_entry(tmp_path, monkeypatch):
         app.last_score_index = 1
         captured: dict[str, object] = {}
 
-        def fake_draw(surface, scores, highlight=None):
+        def fake_draw(surface, scores, highlight=None, **_kwargs):
             captured["scores"] = scores
             captured["highlight"] = highlight
             return {"back": pygame.Rect(0, 0, 10, 10)}
@@ -716,3 +805,88 @@ def test_game_app_loads_music_suite_from_settings(tmp_path) -> None:
     finally:
         app.sound.stop_track()
         pygame.quit()
+
+
+def test_game_app_asset_dir_cycles_styles_without_building(tmp_path, monkeypatch):
+    import src.render.game_app as game_app_module
+    from src.render import sound_fx
+
+    assets = tmp_path / "assets"
+    _build_tiny_assets(assets, sound_fx.SAMPLE_RATE)
+    monkeypatch.setattr(game_app_module, "preload_all_tracks", lambda **kwargs: [])
+
+    calls = {"n": 0}
+
+    def fake_build(*args, **kwargs):
+        calls["n"] += 1
+        return array.array("h", [0] * 8)
+
+    monkeypatch.setattr(sound_fx, "_build_track", fake_build)
+
+    app = GameApp(
+        headless=True,
+        start_on_title=True,
+        preload_audio=True,
+        audio_sample_rate=sound_fx.SAMPLE_RATE,
+        audio_cache_dir=tmp_path / "cache",
+        audio_asset_dir=assets,
+        save_path=tmp_path / "save.json",
+        settings_path=tmp_path / "settings.json",
+        scores_path=tmp_path / "scores.json",
+    )
+    suite = app.sound.suite
+    try:
+        assert app.sound._asset_dir == assets
+        app.sound.set_muted(False)
+        assert app.sound.current_track == "title"
+
+        start_style = app.sound.style
+        _key(app, pygame.K_t, "t")
+        assert app.sound.style != start_style
+        _key(app, pygame.K_t, "t")
+        assert app.sound.style == start_style
+        assert app.sound.current_track == "title"
+        assert (suite, "chiptune", "title") in app.sound._track_sounds
+        assert (suite, "metal", "title") in app.sound._track_sounds
+        assert calls["n"] == 0, "assets must load without synthesizing on this thread"
+    finally:
+        app.sound.stop_track()
+        for style in ("chiptune", "metal"):
+            sound_fx._TRACK_CACHE.pop(
+                (suite, style, "title", sound_fx.SAMPLE_RATE), None
+            )
+        pygame.quit()
+
+
+def test_game_app_custom_rate_without_assets_stays_deferred(tmp_path, monkeypatch):
+    import src.render.game_app as game_app_module
+    from src.render import sound_fx
+
+    monkeypatch.setattr(game_app_module, "preload_all_tracks", lambda **kwargs: [])
+    calls = {"n": 0}
+
+    def fake_build(*args, **kwargs):
+        calls["n"] += 1
+        return array.array("h", [0] * 8)
+
+    monkeypatch.setattr(sound_fx, "_build_track", fake_build)
+
+    app = GameApp(
+        headless=True,
+        start_on_title=True,
+        preload_audio=True,
+        audio_sample_rate=4000,
+        audio_cache_dir=tmp_path / "cache",
+        save_path=tmp_path / "save.json",
+        settings_path=tmp_path / "settings.json",
+        scores_path=tmp_path / "scores.json",
+    )
+    try:
+        assert app.sound._asset_dir is None
+        app.sound.set_muted(False)
+        assert app.sound._track_sound("title") is None
+        assert calls["n"] == 0, "deferred track must not synthesize without an asset"
+    finally:
+        app.sound.stop_track()
+        pygame.quit()
+
