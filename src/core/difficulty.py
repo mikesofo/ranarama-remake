@@ -3,6 +3,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 MUSIC_STYLES: tuple[str, str] = ("chiptune", "metal")
+MUSIC_SUITES: tuple[str, str, str] = ("GOLDBERG", "BACH_TOCCATA", "MOUNTAIN_KING")
+DEFAULT_MUSIC_SUITE = MUSIC_SUITES[0]
 
 RITUAL_WORD_PRESETS: tuple[str, ...] = (
     "RANARAMA",

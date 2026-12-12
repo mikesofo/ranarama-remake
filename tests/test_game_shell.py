@@ -645,3 +645,74 @@ def test_summary_mouse_opens_scoreboard_and_returns(tmp_path):
     finally:
         app.sound.stop_track()
         pygame.quit()
+
+
+def test_sound_fx_suite_defaults_and_cycles() -> None:
+    from src.render import sound_fx
+
+    manager = sound_fx.SoundFX()
+    try:
+        assert manager.suite == "GOLDBERG"
+        assert manager.cycle_suite() == "BACH_TOCCATA"
+        assert manager.cycle_suite() == "MOUNTAIN_KING"
+        assert manager.cycle_suite() == "GOLDBERG"
+        assert manager.set_suite("MOUNTAIN_KING") is None
+        assert manager.suite == "MOUNTAIN_KING"
+        with pytest.raises(ValueError):
+            manager.set_suite("NOT_A_SUITE")
+        with pytest.raises(ValueError):
+            sound_fx.SoundFX(suite="NOT_A_SUITE")
+    finally:
+        manager.stop_track()
+
+
+def test_sound_fx_set_suite_restarts_active_loop(monkeypatch) -> None:
+    from src.render import sound_fx
+
+    manager = sound_fx.SoundFX()
+    manager._playing = object()  # sentinel: a loop is active
+    started: list[int] = []
+    monkeypatch.setattr(manager, "_stop_loop", lambda: setattr(manager, "_playing", None))
+    monkeypatch.setattr(manager, "_start_current", lambda: started.append(1))
+
+    manager.set_suite("BACH_TOCCATA")
+    assert manager.suite == "BACH_TOCCATA"
+    assert started == [1], "switching suite while playing must restart the loop"
+
+
+def test_sound_fx_deferred_track_sound_uses_live_suite(monkeypatch) -> None:
+    from src.render import sound_fx
+
+    manager = sound_fx.SoundFX(suite="BACH_TOCCATA", defer_missing_tracks=True)
+    key = ("BACH_TOCCATA", manager.style, "title", manager._track_sample_rate)
+    sentinel = object()
+    sound_fx._TRACK_CACHE[key] = sentinel  # type: ignore[assignment]
+    captured: dict[str, object] = {}
+    monkeypatch.setattr(
+        manager, "_to_sound", lambda data: captured.setdefault("data", data)
+    )
+    try:
+        result = manager._track_sound("title")
+        assert result is captured["data"]
+        assert captured["data"] is sentinel
+        assert manager._track_sounds[("BACH_TOCCATA", manager.style, "title")] is result
+    finally:
+        sound_fx._TRACK_CACHE.pop(key, None)
+
+
+def test_game_app_loads_music_suite_from_settings(tmp_path) -> None:
+    settings_path = tmp_path / "settings.json"
+    save_settings(settings_path, GameSettings(music_suite="MOUNTAIN_KING"))
+    app = GameApp(
+        headless=True,
+        start_on_title=True,
+        save_path=tmp_path / "save.json",
+        settings_path=settings_path,
+        scores_path=tmp_path / "scores.json",
+    )
+    try:
+        assert app.settings.music_suite == "MOUNTAIN_KING"
+        assert app.sound.suite == "MOUNTAIN_KING"
+    finally:
+        app.sound.stop_track()
+        pygame.quit()

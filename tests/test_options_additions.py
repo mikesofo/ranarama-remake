@@ -73,6 +73,44 @@ def test_invalid_track_preview_and_display_mode_fall_back(tmp_path) -> None:
     assert loaded.display_mode == "1X"
 
 
+def test_settings_payload_includes_music_suite(tmp_path) -> None:
+    path = tmp_path / "settings.json"
+    save_settings(path, GameSettings(music_suite="MOUNTAIN_KING"))
+    payload = _settings_payload(tmp_path)
+    assert payload["music_suite"] == "MOUNTAIN_KING"
+    assert load_settings(path).music_suite == "MOUNTAIN_KING"
+
+
+def test_options_music_suite_cycles_sound_and_persists(tmp_path) -> None:
+    app = _app(tmp_path)
+    try:
+        app._open_options("TITLE")
+        rows = app._options_rows()
+        assert rows[10].action == "music_suite"
+        assert rows[11].action == "back"
+        assert app.sound.suite == "GOLDBERG"
+
+        app.option_sel = 10
+        _key(app, pygame.K_RIGHT)
+        assert app.settings.music_suite == "BACH_TOCCATA"
+        assert app.sound.suite == "BACH_TOCCATA"
+        assert _settings_payload(tmp_path)["music_suite"] == "BACH_TOCCATA"
+
+        _key(app, pygame.K_RIGHT)
+        assert app.sound.suite == "MOUNTAIN_KING"
+        assert _settings_payload(tmp_path)["music_suite"] == "MOUNTAIN_KING"
+
+        _key(app, pygame.K_RIGHT)
+        assert app.sound.suite == "GOLDBERG"
+        assert _settings_payload(tmp_path)["music_suite"] == "GOLDBERG"
+
+        _key(app, pygame.K_LEFT)
+        assert app.sound.suite == "MOUNTAIN_KING"
+    finally:
+        app.sound.stop_track()
+        pygame.quit()
+
+
 def test_options_app_flow_preview_display_and_reset_confirmation(tmp_path) -> None:
     app = _app(tmp_path)
     try:

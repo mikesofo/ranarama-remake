@@ -5,9 +5,11 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from src.core.difficulty import (
+    DEFAULT_MUSIC_SUITE,
     DEFAULT_RITUAL_WORD,
     DIFFICULTY_DEFAULT,
     MUSIC_STYLES,
+    MUSIC_SUITES,
     is_valid_ritual_word,
     normalize_difficulty,
 )
@@ -41,6 +43,7 @@ class GameSettings:
     music_volume: float = DEFAULT_MUSIC_VOLUME
     sfx_volume: float = DEFAULT_SFX_VOLUME
     music_style: str = DEFAULT_MUSIC_STYLE
+    music_suite: str = DEFAULT_MUSIC_SUITE
     muted: bool = False
     difficulty: str = DIFFICULTY_DEFAULT
     ritual_word: str = DEFAULT_RITUAL_WORD
@@ -63,6 +66,9 @@ def load_settings(path: Path) -> GameSettings:
 
     style = payload.get("music_style")
     settings.music_style = style if style in MUSIC_STYLES else DEFAULT_MUSIC_STYLE
+    settings.music_suite = _coerce_choice(
+        payload.get("music_suite"), MUSIC_SUITES, DEFAULT_MUSIC_SUITE
+    )
 
     settings.muted = _coerce_bool(payload.get("muted"), False)
     settings.difficulty = normalize_difficulty(payload.get("difficulty"))
@@ -86,6 +92,9 @@ def save_settings(path: Path, settings: GameSettings) -> None:
     settings.music_style = (
         settings.music_style if settings.music_style in MUSIC_STYLES else DEFAULT_MUSIC_STYLE
     )
+    settings.music_suite = _coerce_choice(
+        settings.music_suite, MUSIC_SUITES, DEFAULT_MUSIC_SUITE
+    )
     settings.difficulty = normalize_difficulty(settings.difficulty)
     settings.ritual_word = (
         settings.ritual_word
@@ -105,6 +114,7 @@ def save_settings(path: Path, settings: GameSettings) -> None:
         "music_volume": settings.music_volume,
         "sfx_volume": settings.sfx_volume,
         "music_style": settings.music_style,
+        "music_suite": settings.music_suite,
         "muted": settings.muted,
         "difficulty": settings.difficulty,
         "ritual_word": settings.ritual_word,

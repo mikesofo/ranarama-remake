@@ -79,9 +79,9 @@ def _install_default_track_rate() -> None:
     original = sound_fx.synth_track
 
     def low_rate_synth_track(
-        style: str, track: str, sample_rate: int = TRACK_TEST_RATE
+        style: str, track: str, sample_rate: int = TRACK_TEST_RATE, **kwargs
     ):
-        return original(style, track, sample_rate)
+        return original(style, track, sample_rate, **kwargs)
 
     sound_fx.synth_track = low_rate_synth_track
     _DEFAULT_RATE_INSTALLED = True

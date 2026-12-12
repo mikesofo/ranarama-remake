@@ -57,6 +57,7 @@ from src.render.overlay_renderer import CATEGORIES, OverlayRenderer
 from src.render.sound_fx import (
     DEFAULT_CACHE_DIR,
     SAMPLE_RATE,
+    SUITES,
     SoundFX,
     preload_all_tracks,
 )
@@ -179,6 +180,7 @@ class GameApp:
         self.sprites = SpriteFactory(scale=2)
         self.sound = SoundFX(
             muted=bool(headless or self.settings.muted),
+            suite=self.settings.music_suite,
             defer_missing_tracks=preload_audio,
             track_sample_rate=int(audio_sample_rate),
         )
@@ -246,6 +248,7 @@ class GameApp:
                 sample_rate=sample_rate,
                 cache_dir=cache_dir,
                 priority=lambda: (
+                    self.sound.suite,
                     self.sound.style,
                     self.sound.current_track or "title",
                 ),
@@ -565,6 +568,13 @@ class GameApp:
                 idx = 0
             self.settings.music_style = styles[(idx + delta) % len(styles)]
             self.sound.set_style(self.settings.music_style)
+        elif action == "music_suite":
+            try:
+                idx = SUITES.index(self.settings.music_suite)
+            except ValueError:
+                idx = 0
+            self.settings.music_suite = SUITES[(idx + delta) % len(SUITES)]
+            self.sound.set_suite(self.settings.music_suite)
         elif action == "muted":
             self.settings.muted = not self.settings.muted
             self.sound.set_muted(self.settings.muted)

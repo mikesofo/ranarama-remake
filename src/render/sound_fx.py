@@ -20,7 +20,11 @@ from pathlib import Path
 
 import pygame
 
+from src.core.difficulty import MUSIC_SUITES
+
 SAMPLE_RATE = 22050
+SUITES: tuple[str, ...] = MUSIC_SUITES
+DEFAULT_SUITE = SUITES[0]
 DEFAULT_CACHE_DIR: Path = Path.home() / ".cache" / "ranarama-remake" / "audio"
 STYLES: tuple[str, ...] = ("chiptune", "metal")
 TRACKS: tuple[str, ...] = ("title", "dungeon", "ritual")
@@ -66,7 +70,7 @@ SFX_NAMES: frozenset[str] = frozenset(
     }
 )
 
-_TRACK_CACHE: dict[tuple[str, str, int], array.array] = {}
+_TRACK_CACHE: dict[tuple[str, str, str, int], array.array] = {}
 _SFX_CACHE: dict[tuple[str, int], array.array] = {}
 _TRACK_LOCK = threading.RLock()
 _SOURCE_DIGEST: bytes | None = None
@@ -281,6 +285,391 @@ _MOVEMENT_SPECS: dict[str, tuple[dict[str, object], ...]] = {
             twin=True, climax=True, arpeggio=True, fill=True, texture="toccata",
         ),
     ),
+}
+
+
+# Passacaglia in C minor (BWV 582) eight-bar ground bass (one note per bar),
+# repeated to fill the 16-bar movement form: C G C Eb | F G Ab G ...
+_PASSACAGLIA_OSTINATO: tuple[int, ...] = (
+    36, 43, 36, 39, 41, 43, 44, 43,
+    36, 43, 36, 39, 41, 43, 44, 43,
+)
+
+
+# J.S. Bach Toccata & Fugue in D minor (BWV 565) / Passacaglia in C minor
+# (BWV 582) / Little Fugue in G minor (BWV 578) + Toccata presto. Eight
+# movements per track, each authored as a compact `_movement(...)` record:
+# `bass` is 16 bars, `lead`/`counter` are short motifs `_expand_movement` tiles
+# to 128 eighths. Title paraphrases the BWV 565 toccata gesture and D-minor
+# fugue subject; dungeon repeats the BWV 582 C-minor ostinato under changing
+# variations; ritual drives BWV 578 scalar runs into a late toccata climax.
+_BACH_TOCCATA_SPECS: dict[str, tuple[dict[str, object], ...]] = {
+    "title": (
+        _movement(
+            "Toccata", "Toccata (A pedal)",
+            (45, 45, 45, 45, 45, 45, 43, 45, 45, 45, 45, 45, 41, 43, 45, 45),
+            (69, 67, 69, 74, 72, 74, 69, 67),
+            (62, 64, 65, 67, 65, 64, 62, 61),
+            full_band_from_bar=8, texture="toccata",
+        ),
+        _movement(
+            "Toccata II", "Toccata diminished",
+            (38, 38, 38, 38, 38, 39, 41, 38, 38, 38, 38, 38, 49, 45, 43, 41),
+            (62, 65, 69, 74, 72, 69, 65, 62),
+            (50, 53, 57, 62, 60, 57, 53, 50),
+            arpeggio=True, fill=True, texture="arpeggio",
+        ),
+        _movement(
+            "Fugue", "Fugue subject",
+            (38, 38, 40, 41, 43, 41, 40, 38, 38, 40, 41, 43, 45, 43, 41, 40),
+            (62, 64, 65, 67, 69, 67, 65, 64, 62, 64, 65, 67, 65, 64, 62, 60),
+            (50, 52, 53, 55, 57, 55, 53, 52, 50, 52, 53, 55, 53, 52, 50, 48),
+            texture="eighths",
+        ),
+        _movement(
+            "Fugue answer", "Fugue answer",
+            (45, 45, 43, 41, 40, 41, 43, 45, 45, 43, 41, 40, 38, 40, 41, 43),
+            (69, 70, 72, 74, 76, 74, 72, 70, 69, 70, 72, 74, 72, 70, 69, 67),
+            (57, 58, 60, 62, 64, 62, 60, 58, 57, 58, 60, 62, 60, 58, 57, 55),
+            texture="canon",
+        ),
+        _movement(
+            "Episode", "Fugue episode",
+            (43, 43, 41, 41, 40, 40, 38, 38, 43, 43, 41, 41, 40, 40, 38, 38),
+            (67, 69, 70, 72, 74, 72, 70, 69, 67, 69, 70, 72, 70, 69, 67, 65),
+            (55, 57, 58, 60, 62, 60, 58, 57, 55, 57, 58, 60, 58, 57, 55, 53),
+            fill=True, texture="sixteenths",
+        ),
+        _movement(
+            "Stretto", "Fugue stretto",
+            (38, 40, 41, 43, 45, 43, 41, 40, 38, 40, 41, 43, 45, 43, 41, 40),
+            (74, 72, 70, 69, 67, 69, 70, 72, 74, 76, 74, 72, 70, 69, 67, 65),
+            (62, 60, 58, 57, 55, 57, 58, 60, 62, 64, 62, 60, 58, 57, 55, 53),
+            texture="chromatic_canon",
+        ),
+        _movement(
+            "Recitative", "Recitative",
+            (38, 38, 41, 41, 43, 43, 41, 41, 38, 38, 41, 41, 40, 40, 38, 38),
+            (74, 73, 74, 72, 70, 72, 74, 76, 74, 73, 74, 72, 70, 69, 67, 65),
+            (62, 61, 62, 60, 58, 60, 62, 64, 62, 61, 62, 60, 58, 57, 55, 53),
+            texture="adagio",
+        ),
+        _movement(
+            "Coda", "Toccata coda",
+            (38, 38, 40, 41, 43, 45, 43, 41, 38, 40, 41, 43, 45, 46, 48, 50),
+            (62, 64, 65, 67, 69, 70, 72, 74, 76, 74, 72, 70, 69, 67, 65, 62),
+            (50, 52, 53, 55, 57, 58, 60, 62, 64, 62, 60, 58, 57, 55, 53, 50),
+            twin=True, climax=True, fill=True, texture="toccata",
+        ),
+    ),
+    "dungeon": (
+        _movement(
+            "Passacaglia", "Passacaglia theme",
+            _PASSACAGLIA_OSTINATO,
+            (72, 71, 72, 67, 68, 67, 65, 63),
+            (60, 58, 56, 55, 53, 55, 56, 58),
+            full_band_from_bar=8, texture="eighths",
+        ),
+        _movement(
+            "Var.1", "Ostinato Var.1",
+            _PASSACAGLIA_OSTINATO,
+            (60, 62, 63, 65, 67, 68, 70, 71, 72, 71, 70, 68, 67, 65, 63, 62),
+            (48, 50, 51, 53, 55, 56, 58, 59, 60, 59, 58, 56, 55, 53, 51, 50),
+            fill=True, texture="sixteenths",
+        ),
+        _movement(
+            "Var.2", "Ostinato arpeggio",
+            _PASSACAGLIA_OSTINATO,
+            (72, 68, 72, 67, 68, 63, 68, 67, 65, 60, 65, 63, 63, 59, 63, 62),
+            (60, 56, 60, 55, 56, 51, 56, 55, 53, 48, 53, 51, 51, 47, 51, 50),
+            arpeggio=True, texture="arpeggio",
+        ),
+        _movement(
+            "Var.3", "Ostinato canon",
+            _PASSACAGLIA_OSTINATO,
+            (60, 62, 63, 65, 67, 68, 70, 72, 70, 68, 67, 65, 63, 62, 60, 59),
+            (48, 50, 51, 53, 55, 56, 58, 60, 58, 56, 55, 53, 51, 50, 48, 47),
+            texture="canon",
+        ),
+        _movement(
+            "Var.4", "Ostinato chromatic",
+            _PASSACAGLIA_OSTINATO,
+            (72, 71, 70, 68, 67, 65, 63, 62, 60, 62, 63, 65, 67, 68, 70, 71),
+            (60, 59, 58, 56, 55, 53, 51, 50, 48, 50, 51, 53, 55, 56, 58, 59),
+            texture="chromatic_canon",
+        ),
+        _movement(
+            "Var.5", "Ostinato rhythmic",
+            (36, 36, 43, 43, 36, 36, 39, 39, 41, 41, 43, 43, 44, 43, 43, 43),
+            (72, 72, 68, 68, 72, 72, 67, 67, 65, 65, 63, 63, 63, 62, 62, 62),
+            (60, 60, 56, 56, 60, 60, 55, 55, 53, 53, 51, 51, 51, 50, 50, 50),
+            fill=True, texture="rhythmic_canon",
+        ),
+        _movement(
+            "Var.6", "Ostinato adagio",
+            _PASSACAGLIA_OSTINATO,
+            (72, 70, 68, 67, 65, 63, 62, 60, 62, 63, 65, 67, 68, 70, 72, 71),
+            (60, 58, 56, 55, 53, 51, 50, 48, 50, 51, 53, 55, 56, 58, 60, 59),
+            texture="adagio",
+        ),
+        _movement(
+            "Var.7", "Ostinato climax",
+            (36, 43, 36, 39, 41, 43, 44, 43, 36, 43, 36, 39, 41, 43, 46, 48),
+            (72, 74, 75, 74, 72, 71, 70, 68, 67, 68, 70, 72, 75, 72, 70, 68),
+            (48, 50, 51, 53, 55, 56, 58, 59, 60, 62, 63, 62, 60, 59, 58, 56),
+            climax=True, fill=True, texture="build",
+        ),
+    ),
+    "ritual": (
+        _movement(
+            "Little Fugue", "Little Fugue subject",
+            (43, 43, 45, 43, 46, 43, 45, 43, 43, 43, 45, 43, 50, 48, 46, 43),
+            (67, 74, 70, 67, 62, 65, 67, 70, 72, 70, 67, 65, 63, 62, 60, 58),
+            (55, 62, 58, 55, 50, 53, 55, 58, 60, 58, 55, 53, 51, 50, 48, 46),
+            full_band_from_bar=8, texture="eighths",
+        ),
+        _movement(
+            "Presto up", "Toccata presto rising",
+            (43, 45, 46, 48, 50, 48, 46, 45, 43, 45, 46, 48, 50, 53, 55, 53),
+            (55, 57, 58, 60, 62, 63, 65, 67, 65, 63, 62, 60, 58, 57, 55, 53),
+            (43, 45, 46, 48, 50, 51, 53, 55, 53, 51, 50, 48, 46, 45, 43, 41),
+            fill=True, texture="sixteenths",
+        ),
+        _movement(
+            "Presto down", "Toccata presto falling",
+            (55, 53, 51, 50, 48, 46, 45, 43, 55, 53, 51, 50, 48, 46, 45, 43),
+            (79, 77, 75, 74, 72, 70, 69, 67, 75, 74, 72, 70, 69, 67, 65, 63),
+            (67, 65, 63, 62, 60, 58, 57, 55, 63, 62, 60, 58, 57, 55, 53, 51),
+            fill=True, texture="sixteenths",
+        ),
+        _movement(
+            "Fugue answer", "Fugue answer (D)",
+            (50, 50, 48, 46, 45, 46, 48, 50, 50, 48, 46, 45, 43, 45, 46, 48),
+            (74, 81, 77, 74, 69, 72, 74, 77, 79, 77, 74, 72, 70, 69, 67, 65),
+            (62, 69, 65, 62, 57, 60, 62, 65, 67, 65, 62, 60, 58, 57, 55, 53),
+            texture="canon",
+        ),
+        _movement(
+            "Stretto", "Fugue stretto",
+            (43, 43, 46, 46, 48, 48, 50, 50, 43, 43, 46, 46, 48, 48, 50, 53),
+            (67, 69, 70, 72, 74, 72, 70, 69, 67, 70, 72, 74, 77, 74, 72, 70),
+            (55, 57, 58, 60, 62, 60, 58, 57, 55, 58, 60, 62, 65, 62, 60, 58),
+            texture="rhythmic_canon",
+        ),
+        _movement(
+            "Arpeggio", "Episode arpeggio",
+            (43, 46, 48, 50, 53, 50, 48, 46, 43, 46, 48, 50, 53, 55, 53, 50),
+            (67, 70, 74, 79, 77, 74, 70, 67, 69, 72, 77, 81, 79, 77, 72, 69),
+            (55, 58, 62, 67, 65, 62, 58, 55, 57, 60, 65, 69, 67, 65, 60, 57),
+            arpeggio=True, fill=True, texture="arpeggio",
+        ),
+        _movement(
+            "Trill storm", "Toccata trills",
+            (43, 45, 43, 45, 46, 48, 46, 48, 50, 48, 50, 53, 55, 53, 55, 50),
+            (79, 81, 79, 81, 82, 84, 82, 84, 86, 84, 86, 89, 91, 89, 91, 86),
+            (67, 69, 67, 69, 70, 72, 70, 72, 74, 72, 74, 77, 79, 77, 79, 74),
+            fill=True, texture="trills",
+        ),
+        _movement(
+            "Climax", "Toccata climax",
+            (43, 45, 46, 48, 50, 51, 53, 55, 43, 45, 46, 48, 50, 53, 55, 58),
+            (79, 81, 82, 84, 86, 84, 82, 81, 79, 77, 75, 74, 72, 70, 69, 67),
+            (55, 57, 58, 60, 62, 63, 65, 67, 69, 67, 65, 63, 62, 60, 58, 57),
+            twin=True, climax=True, fill=True, texture="toccata",
+        ),
+    ),
+}
+
+# Edvard Grieg Peer Gynt suite material. Eight movements per track authored as
+# compact `_movement(...)` records: `bass` is 16 bars, `lead`/`counter` are short
+# motifs `_expand_movement` tiles to 128 eighths. Title paraphrases the
+# "Morning Mood" (Morgenstemning) E-major horn theme opening; dungeon combines
+# "Anitra's Dance" (D minor) with "Aase's Death" (B minor); ritual drives the
+# "In the Hall of the Mountain King" B-minor theme through an accelerating
+# staccato build (`climax` late) that crests on the final movements.
+_MOUNTAIN_KING_SPECS: dict[str, tuple[dict[str, object], ...]] = {
+    "title": (
+        _movement(
+            "Dawn", "Morning Mood (dawn)",
+            (40, 40, 47, 47, 40, 40, 44, 44, 40, 40, 47, 47, 45, 44, 42, 40),
+            (64, 64, 68, 66, 64, 63, 64, 66),
+            (52, 52, 56, 54, 52, 51, 52, 54),
+            full_band_from_bar=8, texture="siciliana",
+        ),
+        _movement(
+            "Sunrise", "Morning Mood (sunrise)",
+            (40, 45, 47, 44, 40, 45, 47, 42, 40, 45, 47, 44, 45, 44, 42, 40),
+            (66, 68, 71, 73, 71, 68, 66, 64),
+            (54, 56, 59, 61, 59, 56, 54, 52),
+            texture="eighths",
+        ),
+        _movement(
+            "Horn call", "Horn call",
+            (40, 47, 44, 47, 40, 47, 45, 42, 40, 47, 44, 47, 45, 47, 44, 40),
+            (71, 73, 75, 76, 75, 73, 71, 68),
+            (59, 61, 63, 64, 63, 61, 59, 56),
+            texture="ornate",
+        ),
+        _movement(
+            "Meadow", "Meadow theme",
+            (42, 42, 45, 45, 40, 40, 44, 44, 42, 42, 45, 45, 47, 45, 42, 40),
+            (64, 66, 68, 71, 68, 66, 64, 63, 64, 68, 71, 73, 71, 68, 66, 64),
+            (52, 54, 56, 59, 56, 54, 52, 51, 52, 56, 59, 61, 59, 56, 54, 52),
+            texture="siciliana",
+        ),
+        _movement(
+            "Pastoral", "Pastoral canon",
+            (40, 44, 47, 44, 40, 44, 47, 45, 40, 44, 47, 44, 45, 47, 44, 40),
+            (68, 71, 73, 75, 73, 71, 68, 66, 68, 71, 73, 76, 75, 73, 71, 68),
+            (56, 59, 61, 63, 61, 59, 56, 54, 56, 59, 61, 64, 63, 61, 59, 56),
+            texture="canon",
+        ),
+        _movement(
+            "Birdsong", "Birdsong trills",
+            (40, 45, 47, 45, 40, 45, 47, 44, 40, 45, 47, 45, 44, 42, 40, 40),
+            (76, 75, 73, 71, 73, 75, 76, 78, 76, 75, 73, 71, 68, 66, 64, 63),
+            (64, 63, 61, 59, 61, 63, 64, 66, 64, 63, 61, 59, 56, 54, 52, 51),
+            fill=True, texture="trills",
+        ),
+        _movement(
+            "Broad day", "Broad day",
+            (40, 47, 40, 44, 45, 44, 42, 40, 40, 47, 40, 44, 47, 45, 44, 42),
+            (64, 68, 71, 73, 75, 73, 71, 68, 66, 68, 71, 73, 71, 68, 66, 64),
+            (52, 56, 59, 61, 63, 61, 59, 56, 54, 56, 59, 61, 59, 56, 54, 52),
+            texture="eighths",
+        ),
+        _movement(
+            "Noon", "Morning Mood (noon climax)",
+            (40, 47, 44, 47, 45, 44, 42, 40, 40, 47, 44, 47, 45, 47, 44, 40),
+            (68, 71, 73, 75, 76, 75, 73, 71, 68, 71, 73, 76, 78, 76, 75, 73),
+            (56, 59, 61, 63, 64, 63, 61, 59, 56, 59, 61, 64, 66, 64, 63, 61),
+            twin=True, climax=True, fill=True, texture="toccata",
+        ),
+    ),
+    "dungeon": (
+        _movement(
+            "Anitra", "Anitra's Dance theme",
+            (38, 38, 45, 45, 38, 38, 41, 41, 38, 38, 45, 45, 43, 41, 38, 36),
+            (62, 65, 69, 74, 72, 69, 65, 62),
+            (50, 53, 57, 62, 60, 57, 53, 50),
+            full_band_from_bar=8, texture="sixteenths",
+        ),
+        _movement(
+            "Anitra ornate", "Anitra's Dance (ornate)",
+            (38, 41, 45, 41, 38, 41, 45, 43, 38, 41, 45, 41, 43, 41, 38, 36),
+            (74, 72, 69, 65, 69, 72, 74, 77, 74, 72, 69, 65, 62, 65, 69, 72),
+            (62, 60, 57, 53, 57, 60, 62, 65, 62, 60, 57, 53, 50, 53, 57, 60),
+            arpeggio=True, texture="arpeggio",
+        ),
+        _movement(
+            "Anitra staccato", "Anitra's Dance (staccato)",
+            (38, 38, 41, 41, 45, 45, 41, 41, 38, 38, 41, 41, 43, 45, 41, 38),
+            (62, 62, 65, 65, 69, 69, 65, 65, 62, 62, 65, 65, 67, 69, 65, 62),
+            (50, 50, 53, 53, 57, 57, 53, 53, 50, 50, 53, 53, 55, 57, 53, 50),
+            fill=True, texture="sixteenths",
+        ),
+        _movement(
+            "Aase", "Aase's Death",
+            (35, 35, 42, 42, 35, 35, 38, 38, 35, 35, 42, 42, 40, 38, 35, 34),
+            (59, 62, 66, 67, 66, 62, 59, 58),
+            (47, 50, 54, 55, 54, 50, 47, 46),
+            texture="adagio",
+        ),
+        _movement(
+            "Grief", "Aase's Death (grief)",
+            (35, 42, 40, 38, 35, 42, 40, 38, 35, 42, 40, 38, 40, 38, 35, 35),
+            (66, 64, 62, 59, 62, 64, 66, 67, 66, 64, 62, 59, 58, 57, 59, 62),
+            (54, 52, 50, 47, 50, 52, 54, 55, 54, 52, 50, 47, 46, 45, 47, 50),
+            texture="adagio",
+        ),
+        _movement(
+            "Anitra return", "Anitra's Dance (return)",
+            (38, 45, 41, 45, 38, 45, 41, 43, 38, 45, 41, 45, 43, 45, 41, 38),
+            (69, 72, 74, 77, 74, 72, 69, 65, 69, 72, 74, 77, 79, 77, 74, 72),
+            (57, 60, 62, 65, 62, 60, 57, 53, 57, 60, 62, 65, 67, 65, 62, 60),
+            fill=True, texture="canon",
+        ),
+        _movement(
+            "Aase crest", "Aase's Death (crest)",
+            (35, 42, 38, 42, 35, 42, 38, 40, 35, 42, 38, 42, 40, 42, 38, 35),
+            (59, 62, 66, 69, 71, 69, 66, 62, 59, 62, 66, 69, 71, 74, 71, 69),
+            (47, 50, 54, 57, 59, 57, 54, 50, 47, 50, 54, 57, 59, 62, 59, 57),
+            fill=True, texture="build",
+        ),
+        _movement(
+            "Dusk", "Dungeon finale",
+            (38, 41, 45, 48, 45, 41, 38, 36, 38, 41, 45, 48, 45, 43, 41, 38),
+            (62, 65, 69, 74, 72, 69, 65, 62, 62, 65, 69, 74, 77, 74, 72, 69),
+            (50, 53, 57, 62, 60, 57, 53, 50, 50, 53, 57, 62, 65, 62, 60, 57),
+            twin=True, climax=True, fill=True, texture="toccata",
+        ),
+    ),
+    "ritual": (
+        _movement(
+            "Theme", "Mountain King theme",
+            (35, 37, 38, 40, 38, 35, 37, 38, 40, 42, 40, 38, 37, 35, 35, 35),
+            (71, 73, 74, 76, 74, 71, 73, 74),
+            (59, 61, 62, 64, 62, 59, 61, 62),
+            full_band_from_bar=8, texture="eighths",
+        ),
+        _movement(
+            "March", "Mountain King march",
+            (35, 38, 40, 42, 35, 38, 40, 42, 35, 38, 40, 42, 40, 38, 37, 35),
+            (71, 73, 74, 76, 78, 76, 74, 73, 71, 73, 74, 76, 74, 73, 71, 71),
+            (59, 61, 62, 64, 66, 64, 62, 61, 59, 61, 62, 64, 62, 61, 59, 59),
+            texture="sixteenths",
+        ),
+        _movement(
+            "Faster", "Mountain King (faster)",
+            (35, 35, 38, 38, 40, 40, 42, 42, 35, 35, 38, 38, 40, 40, 42, 43),
+            (71, 74, 76, 78, 80, 78, 76, 74, 71, 74, 76, 78, 80, 82, 80, 78),
+            (59, 62, 64, 66, 68, 66, 64, 62, 59, 62, 64, 66, 68, 70, 68, 66),
+            fill=True, texture="sixteenths",
+        ),
+        _movement(
+            "Climb", "Mountain King climb",
+            (38, 38, 40, 40, 42, 42, 43, 43, 38, 38, 40, 40, 42, 42, 43, 45),
+            (74, 76, 78, 80, 82, 80, 78, 76, 74, 76, 78, 80, 82, 83, 82, 80),
+            (62, 64, 66, 68, 70, 68, 66, 64, 62, 64, 66, 68, 70, 71, 70, 68),
+            texture="chromatic_canon",
+        ),
+        _movement(
+            "Stall", "Mountain King stall",
+            (35, 38, 40, 42, 43, 42, 40, 38, 35, 38, 40, 42, 43, 45, 43, 42),
+            (76, 78, 80, 82, 83, 82, 80, 78, 76, 78, 80, 82, 83, 85, 83, 82),
+            (64, 66, 68, 70, 71, 70, 68, 66, 64, 66, 68, 70, 71, 73, 71, 70),
+            fill=True, texture="trills",
+        ),
+        _movement(
+            "Pursuit", "Mountain King pursuit",
+            (38, 41, 43, 45, 38, 41, 43, 45, 38, 41, 43, 45, 46, 45, 43, 41),
+            (74, 77, 79, 80, 82, 80, 79, 77, 74, 77, 79, 80, 82, 84, 82, 80),
+            (62, 65, 67, 68, 70, 68, 67, 65, 62, 65, 67, 68, 70, 72, 70, 68),
+            fill=True, texture="sixteenths",
+        ),
+        _movement(
+            "Frenzy", "Mountain King frenzy",
+            (35, 37, 38, 40, 42, 40, 38, 37, 35, 37, 38, 40, 42, 43, 42, 40),
+            (78, 80, 82, 83, 85, 83, 82, 80, 78, 80, 82, 83, 85, 86, 85, 83),
+            (66, 68, 70, 71, 73, 71, 70, 68, 66, 68, 70, 71, 73, 74, 73, 71),
+            fill=True, texture="trills",
+        ),
+        _movement(
+            "Climax", "Hall of the Mountain King (climax)",
+            (35, 38, 40, 42, 43, 45, 43, 42, 35, 38, 40, 42, 43, 45, 46, 47),
+            (71, 74, 76, 78, 80, 82, 83, 85, 86, 85, 83, 82, 80, 78, 76, 74),
+            (59, 62, 64, 66, 68, 70, 71, 73, 74, 73, 71, 70, 68, 66, 64, 62),
+            twin=True, climax=True, arpeggio=True, fill=True, texture="toccata",
+        ),
+    ),
+}
+
+# Suite -> per-track compact movement specs. In T1 the two new suites aliased
+# the Goldberg material; T2 replaces BACH_TOCCATA, T3 replaces MOUNTAIN_KING.
+_SUITE_SPECS: dict[str, dict[str, tuple[dict[str, object], ...]]] = {
+    "GOLDBERG": _MOVEMENT_SPECS,
+    "BACH_TOCCATA": _BACH_TOCCATA_SPECS,
+    "MOUNTAIN_KING": _MOUNTAIN_KING_SPECS,
 }
 
 
@@ -1522,7 +1911,9 @@ def _chiptune_section(
     return _fit(audio, slot)
 
 
-def _chiptune_suite(track: str, sample_rate: int) -> array.array:
+def _chiptune_suite(
+    track: str, sample_rate: int, suite: str = DEFAULT_SUITE
+) -> array.array:
     """Render the 128-bar Goldberg suite, capped synth then resampled.
 
     Movements synthesize at ``min(sample_rate, CHIPTUNE_SYNTH_RATE_CAP)`` to bound
@@ -1534,7 +1925,7 @@ def _chiptune_suite(track: str, sample_rate: int) -> array.array:
     synth_rate = min(int(sample_rate), CHIPTUNE_SYNTH_RATE_CAP)
     synth_total = int(CHIPTUNE_BARS * CHIPTUNE_BEATS_PER_BAR * beat * synth_rate)
     offsets = track_section_offsets("chiptune", track, synth_rate)
-    arrangement = goldberg_arrangement(track)
+    arrangement = suite_arrangement(suite, track)
     buffer = [0] * synth_total
     for index, movement in enumerate(MOVEMENTS):
         start = offsets[index]
@@ -1559,16 +1950,22 @@ def _chiptune_suite(track: str, sample_rate: int) -> array.array:
     return _clamp(_linear_resample(buffer, target_total))
 
 
-def _chiptune_title(sample_rate: int) -> array.array:
-    return _chiptune_suite("title", sample_rate)
+def _chiptune_title(
+    sample_rate: int, suite: str = DEFAULT_SUITE
+) -> array.array:
+    return _chiptune_suite("title", sample_rate, suite)
 
 
-def _chiptune_dungeon(sample_rate: int) -> array.array:
-    return _chiptune_suite("dungeon", sample_rate)
+def _chiptune_dungeon(
+    sample_rate: int, suite: str = DEFAULT_SUITE
+) -> array.array:
+    return _chiptune_suite("dungeon", sample_rate, suite)
 
 
-def _chiptune_ritual(sample_rate: int) -> array.array:
-    return _chiptune_suite("ritual", sample_rate)
+def _chiptune_ritual(
+    sample_rate: int, suite: str = DEFAULT_SUITE
+) -> array.array:
+    return _chiptune_suite("ritual", sample_rate, suite)
 
 
 def _metal_section(
@@ -1823,6 +2220,25 @@ def _expand_movement(spec: dict[str, object]) -> dict[str, object]:
     }
 
 
+def suite_arrangement(
+    suite: str, track: str
+) -> dict[str, dict[str, object]]:
+    """Explicit movement note data for one suite/track pair.
+
+    Each movement carries ``roots`` (one per beat, 64), ``leads`` (one per eighth,
+    128), ``bass`` (one per bar, 16), an independent ``counter`` line (128) and
+    the ``twin``/``climax``/``arpeggio``/``fill``/``texture`` flags.
+    """
+    if suite not in SUITES:
+        raise ValueError(f"unknown suite: {suite!r}")
+    if track not in TRACKS:
+        raise ValueError(f"unknown track: {track!r}")
+    return {
+        movement: _expand_movement(spec)
+        for movement, spec in zip(MOVEMENTS, _SUITE_SPECS[suite][track])
+    }
+
+
 def goldberg_arrangement(track: str) -> dict[str, dict[str, object]]:
     """Explicit J.S. Bach Goldberg Variations note data for the eight movements.
 
@@ -1833,44 +2249,50 @@ def goldberg_arrangement(track: str) -> dict[str, dict[str, object]]:
     syncopated sixteenth counterpoint of Variation 1 with Variation 4; the ritual
     drives Variation 5 scalar runs and the Variation 29 toccata with twin leads.
     """
-    if track not in TRACKS:
-        raise ValueError(f"unknown track: {track!r}")
-    return {
-        movement: _expand_movement(spec)
-        for movement, spec in zip(MOVEMENTS, _MOVEMENT_SPECS[track])
-    }
+    return suite_arrangement(DEFAULT_SUITE, track)
 
 
-def _metal_title(sample_rate: int) -> array.array:
+def _metal_title(
+    sample_rate: int, suite: str = DEFAULT_SUITE
+) -> array.array:
     return _metal_suite(
-        "title", goldberg_arrangement("title"), drive=1.8, sample_rate=sample_rate
+        "title", suite_arrangement(suite, "title"), drive=1.8, sample_rate=sample_rate
     )
 
 
-def _metal_dungeon(sample_rate: int) -> array.array:
+def _metal_dungeon(
+    sample_rate: int, suite: str = DEFAULT_SUITE
+) -> array.array:
     return _metal_suite(
-        "dungeon", goldberg_arrangement("dungeon"), drive=1.6, sample_rate=sample_rate
+        "dungeon",
+        suite_arrangement(suite, "dungeon"),
+        drive=1.6,
+        sample_rate=sample_rate,
     )
 
 
-def _metal_ritual(sample_rate: int) -> array.array:
+def _metal_ritual(
+    sample_rate: int, suite: str = DEFAULT_SUITE
+) -> array.array:
     return _metal_suite(
-        "ritual", goldberg_arrangement("ritual"), drive=1.9, sample_rate=sample_rate
+        "ritual", suite_arrangement(suite, "ritual"), drive=1.9, sample_rate=sample_rate
     )
 
 
-def _build_track(style: str, track: str, sample_rate: int) -> array.array:
+def _build_track(
+    suite: str, style: str, track: str, sample_rate: int
+) -> array.array:
     if style == "chiptune":
         if track == "title":
-            return _chiptune_title(sample_rate)
+            return _chiptune_title(sample_rate, suite)
         if track == "dungeon":
-            return _chiptune_dungeon(sample_rate)
-        return _chiptune_ritual(sample_rate)
+            return _chiptune_dungeon(sample_rate, suite)
+        return _chiptune_ritual(sample_rate, suite)
     if track == "title":
-        return _metal_title(sample_rate)
+        return _metal_title(sample_rate, suite)
     if track == "dungeon":
-        return _metal_dungeon(sample_rate)
-    return _metal_ritual(sample_rate)
+        return _metal_dungeon(sample_rate, suite)
+    return _metal_ritual(sample_rate, suite)
 
 
 def _build_sfx(name: str, sample_rate: int) -> array.array:
@@ -1930,23 +2352,31 @@ def _build_sfx(name: str, sample_rate: int) -> array.array:
     return _clamp(samples)
 
 
-def synth_track(style: str, track: str, sample_rate: int = SAMPLE_RATE) -> array.array:
+def synth_track(
+    style: str,
+    track: str,
+    sample_rate: int = SAMPLE_RATE,
+    *,
+    suite: str = DEFAULT_SUITE,
+) -> array.array:
     """Render a soundtrack loop to mono signed-16-bit PCM, caching by parameters.
 
     The returned ``array.array`` may be the cached instance shared with all callers,
     so treat it as read-only; mutate a copy if you need to modify samples.
     """
+    if suite not in SUITES:
+        raise ValueError(f"unknown suite: {suite!r}")
     if style not in STYLES:
         raise ValueError(f"unknown style: {style!r}")
     if track not in TRACKS:
         raise ValueError(f"unknown track: {track!r}")
     sample_rate = int(sample_rate)
-    key = (style, track, sample_rate)
+    key = (suite, style, track, sample_rate)
     with _TRACK_LOCK:
         cached = _TRACK_CACHE.get(key)
         if cached is not None:
             return cached
-        samples = _build_track(style, track, sample_rate)
+        samples = _build_track(suite, style, track, sample_rate)
         _TRACK_CACHE[key] = samples
         return samples
 
@@ -1963,11 +2393,13 @@ def _source_digest() -> bytes:
 
 
 def _disk_entry_paths(
-    style: str, track: str, sample_rate: int, cache_dir: Path
+    suite: str, style: str, track: str, sample_rate: int, cache_dir: Path
 ) -> tuple[Path, Path]:
     """Content-addressed ``(<key>.pcm, <key>.json)`` paths for one track."""
     payload = (
         _source_digest()
+        + suite.encode("utf-8")
+        + b"\x00"
         + style.encode("utf-8")
         + b"\x00"
         + track.encode("utf-8")
@@ -1979,15 +2411,19 @@ def _disk_entry_paths(
 
 
 def _load_track_disk(
-    style: str, track: str, sample_rate: int, cache_dir: Path | None
+    suite: str, style: str, track: str, sample_rate: int, cache_dir: Path | None
 ) -> array.array | None:
     """Load and validate a cached track; ``None`` on any mismatch or IO error."""
     if cache_dir is None:
         return None
     try:
-        pcm_path, header_path = _disk_entry_paths(style, track, sample_rate, cache_dir)
+        pcm_path, header_path = _disk_entry_paths(
+            suite, style, track, sample_rate, cache_dir
+        )
         header = json.loads(header_path.read_text(encoding="utf-8"))
         if not isinstance(header, dict):
+            return None
+        if header.get("suite") != suite:
             return None
         if header.get("style") != style or header.get("track") != track:
             return None
@@ -2013,6 +2449,7 @@ def _load_track_disk(
 
 
 def _store_track_disk(
+    suite: str,
     style: str,
     track: str,
     sample_rate: int,
@@ -2023,7 +2460,9 @@ def _store_track_disk(
     if cache_dir is None:
         return
     try:
-        pcm_path, header_path = _disk_entry_paths(style, track, sample_rate, cache_dir)
+        pcm_path, header_path = _disk_entry_paths(
+            suite, style, track, sample_rate, cache_dir
+        )
         cache_dir.mkdir(parents=True, exist_ok=True)
         raw = array.array("h", samples)
         if sys.byteorder != "little":
@@ -2032,6 +2471,7 @@ def _store_track_disk(
         pcm_tmp.write_bytes(raw.tobytes())
         os.replace(pcm_tmp, pcm_path)
         header = {
+            "suite": suite,
             "style": style,
             "track": track,
             "sample_rate": int(sample_rate),
@@ -2050,81 +2490,99 @@ def preload_track(
     track: str,
     sample_rate: int = SAMPLE_RATE,
     cache_dir: Path | None = DEFAULT_CACHE_DIR,
+    *,
+    suite: str = DEFAULT_SUITE,
 ) -> array.array:
     """Return a track from memory, else the disk cache, else synthesize.
 
     Only the requested key's critical section is held, so concurrent batches
     interleave per key instead of blocking on a whole run.
     """
+    if suite not in SUITES:
+        raise ValueError(f"unknown suite: {suite!r}")
     if style not in STYLES:
         raise ValueError(f"unknown style: {style!r}")
     if track not in TRACKS:
         raise ValueError(f"unknown track: {track!r}")
     sample_rate = int(sample_rate)
-    key = (style, track, sample_rate)
+    key = (suite, style, track, sample_rate)
     with _TRACK_LOCK:
         cached = _TRACK_CACHE.get(key)
         if cached is not None:
             return cached
-        samples = _load_track_disk(style, track, sample_rate, cache_dir)
+        samples = _load_track_disk(suite, style, track, sample_rate, cache_dir)
         if samples is not None:
             _TRACK_CACHE[key] = samples
             return samples
-        samples = _build_track(style, track, sample_rate)
+        samples = _build_track(suite, style, track, sample_rate)
         _TRACK_CACHE[key] = samples
-        _store_track_disk(style, track, sample_rate, samples, cache_dir)
+        _store_track_disk(suite, style, track, sample_rate, samples, cache_dir)
         return samples
 
 
 def preload_all_tracks(
     sample_rate: int = SAMPLE_RATE,
     cache_dir: Path | None = DEFAULT_CACHE_DIR,
-    priority: tuple[str, str] | Callable[[], tuple[str, str] | None] | None = None,
-) -> list[tuple[str, str, int]]:
-    """Warm every ``STYLES x TRACKS`` track, live priority combo first.
+    priority: (
+        tuple[str, str]
+        | tuple[str, str, str]
+        | Callable[[], tuple[str, str] | tuple[str, str, str] | None]
+        | None
+    ) = None,
+) -> list[tuple[str, str, str, int]]:
+    """Warm every ``SUITES x STYLES x TRACKS`` track, live priority combo first.
 
-    ``priority`` is a ``(style, track)`` tuple or a zero-argument callable
-    re-evaluated before each key, so a live style/track change jumps the queue.
-    Keys already in memory are skipped. Returns the keys warmed this call.
+    ``priority`` is a ``(suite, style, track)`` tuple, a legacy ``(style, track)``
+    tuple meaning ``GOLDBERG``, or a zero-argument callable re-evaluated before
+    each key, so a live suite/style/track change jumps the queue. Keys already in
+    memory are skipped. Returns the ``(suite, style, track, sample_rate)`` keys
+    warmed this call.
     """
     sample_rate = int(sample_rate)
-    completed: list[tuple[str, str, int]] = []
-    scheduled: set[tuple[str, str]] = set()
+    completed: list[tuple[str, str, str, int]] = []
+    scheduled: set[tuple[str, str, str]] = set()
 
-    def _priority_pair() -> tuple[str, str] | None:
+    def _priority_key() -> tuple[str, str, str] | None:
         candidate = priority() if callable(priority) else priority
-        if not isinstance(candidate, tuple) or len(candidate) != 2:
+        if not isinstance(candidate, tuple):
             return None
-        style, track = candidate
-        if style in STYLES and track in TRACKS:
-            return (style, track)
+        if len(candidate) == 2:
+            suite = DEFAULT_SUITE
+            style, track = candidate
+        elif len(candidate) == 3:
+            suite, style, track = candidate
+        else:
+            return None
+        if suite in SUITES and style in STYLES and track in TRACKS:
+            return (suite, style, track)
         return None
 
-    def _take(pair: tuple[str, str]) -> None:
-        style, track = pair
-        scheduled.add(pair)
-        if (style, track, sample_rate) in _TRACK_CACHE:
+    def _take(key: tuple[str, str, str]) -> None:
+        suite, style, track = key
+        scheduled.add(key)
+        if (suite, style, track, sample_rate) in _TRACK_CACHE:
             return
-        preload_track(style, track, sample_rate, cache_dir)
-        completed.append((style, track, sample_rate))
+        preload_track(style, track, sample_rate, cache_dir, suite=suite)
+        completed.append((suite, style, track, sample_rate))
 
-    for _ in range(len(STYLES) * len(TRACKS)):
-        pair = _priority_pair()
-        if pair is None or pair in scheduled:
+    for _ in range(len(SUITES) * len(STYLES) * len(TRACKS)):
+        key = _priority_key()
+        if key is None or key in scheduled:
             break
-        _take(pair)
+        _take(key)
 
-    for style in STYLES:
-        for track in TRACKS:
-            pair = (style, track)
-            if pair in scheduled:
-                continue
-            jump = _priority_pair()
-            if jump is not None and jump not in scheduled:
-                _take(jump)
-                if pair in scheduled:
+    for suite in SUITES:
+        for style in STYLES:
+            for track in TRACKS:
+                key = (suite, style, track)
+                if key in scheduled:
                     continue
-            _take(pair)
+                jump = _priority_key()
+                if jump is not None and jump not in scheduled:
+                    _take(jump)
+                    if key in scheduled:
+                        continue
+                _take(key)
 
     return completed
 
@@ -2158,15 +2616,19 @@ class SoundFX:
         *,
         muted: bool = False,
         style: str = "chiptune",
+        suite: str = DEFAULT_SUITE,
         defer_missing_tracks: bool = False,
         track_sample_rate: int = SAMPLE_RATE,
     ) -> None:
         if style not in STYLES:
             raise ValueError(f"unknown style: {style!r}")
+        if suite not in SUITES:
+            raise ValueError(f"unknown suite: {suite!r}")
         self.muted = bool(muted)
         self.music_volume: float = 1.0
         self.sfx_volume: float = 1.0
         self._style = style
+        self._suite = suite
         self._defer_missing_tracks = bool(defer_missing_tracks)
         self._track_sample_rate = int(track_sample_rate)
         self._enabled = False
@@ -2174,7 +2636,7 @@ class SoundFX:
         self._playing: pygame.mixer.Sound | None = None
         self._music_channel: pygame.mixer.Channel | None = None
         self._sfx_sounds: dict[str, pygame.mixer.Sound] = {}
-        self._track_sounds: dict[tuple[str, str], pygame.mixer.Sound] = {}
+        self._track_sounds: dict[tuple[str, str, str], pygame.mixer.Sound] = {}
 
     @property
     def enabled(self) -> bool:
@@ -2194,6 +2656,10 @@ class SoundFX:
     @property
     def style(self) -> str:
         return self._style
+
+    @property
+    def suite(self) -> str:
+        return self._suite
 
     @property
     def current_track(self) -> str | None:
@@ -2244,6 +2710,24 @@ class SoundFX:
         new_style = STYLES[(index + 1) % len(STYLES)]
         self.set_style(new_style)
         return new_style
+
+    def set_suite(self, suite: str) -> None:
+        if suite not in SUITES:
+            raise ValueError(f"unknown suite: {suite!r}")
+        if suite == self._suite:
+            return
+        was_playing = self._playing is not None
+        if was_playing:
+            self._stop_loop()
+        self._suite = suite
+        if was_playing:
+            self._start_current()
+
+    def cycle_suite(self) -> str:
+        index = SUITES.index(self._suite)
+        new_suite = SUITES[(index + 1) % len(SUITES)]
+        self.set_suite(new_suite)
+        return new_suite
 
     def set_music_volume(self, volume: float) -> None:
         self.music_volume = max(0.0, min(1.0, float(volume)))
@@ -2345,18 +2829,20 @@ class SoundFX:
             self._enabled = False
 
     def _track_sound(self, name: str) -> pygame.mixer.Sound | None:
-        key = (self._style, name)
+        key = (self._suite, self._style, name)
         sound = self._track_sounds.get(key)
         if sound is not None:
             return sound
         if self._defer_missing_tracks:
-            samples = _TRACK_CACHE.get((self._style, name, self._track_sample_rate))
+            samples = _TRACK_CACHE.get(
+                (self._suite, self._style, name, self._track_sample_rate)
+            )
             if samples is None:
                 return None
             sound = self._to_sound(samples)
             self._track_sounds[key] = sound
             return sound
-        sound = self._to_sound(synth_track(self._style, name))
+        sound = self._to_sound(synth_track(self._style, name, suite=self._suite))
         self._track_sounds[key] = sound
         return sound
 

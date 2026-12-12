@@ -74,6 +74,7 @@ def test_options_items_cover_actions_and_values() -> None:
         "track_preview",
         "display_mode",
         "reset_scores",
+        "music_suite",
         "back",
     ]
     by_action = {row.action: row for row in rows}
@@ -86,6 +87,20 @@ def test_options_items_cover_actions_and_values() -> None:
     assert by_action["ritual_word"].value_text == "RANARAMA"
     assert by_action["screen_flash"].value_text == "ON"
     assert all(row.fill is None for row in rows if row.action not in ("music_volume", "sfx_volume"))
+
+
+def test_options_music_suite_row_values() -> None:
+    renderer = MenuRenderer()
+    expectations = {
+        "GOLDBERG": "GOLDBERG",
+        "BACH_TOCCATA": "BACH TOCCATA",
+        "MOUNTAIN_KING": "MOUNTAIN KING",
+    }
+    for suite, expected in expectations.items():
+        rows = renderer.options_items(GameSettings(music_suite=suite))
+        by_action = {row.action: row for row in rows}
+        assert by_action["music_suite"].label == "MUSIC SUITE"
+        assert by_action["music_suite"].value_text == expected
 
 
 def test_options_random_word_for_grand_sorcerer() -> None:
@@ -131,6 +146,7 @@ def test_draw_options_bars_and_slots() -> None:
     )
     assert set(rects) == {row.action for row in rows}
     _assert_inside_and_non_overlapping(rects)
+    assert max(rect.bottom for rect in rects.values()) < 330
     assert len(renderer.option_bar_rects) == 2
 
 

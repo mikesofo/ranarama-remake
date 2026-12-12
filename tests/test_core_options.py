@@ -6,9 +6,11 @@ from pathlib import Path
 import pytest
 
 from src.core.difficulty import (
+    DEFAULT_MUSIC_SUITE,
     DIFFICULTIES,
     DIFFICULTY_DEFAULT,
     MUSIC_STYLES,
+    MUSIC_SUITES,
     RITUAL_WORD_PRESETS,
     RitualWordEditor,
     is_valid_ritual_word,
@@ -58,6 +60,35 @@ def test_normalize_difficulty_is_case_insensitive() -> None:
 
 def test_music_styles() -> None:
     assert MUSIC_STYLES == ("chiptune", "metal")
+
+
+def test_music_suites_constant() -> None:
+    assert MUSIC_SUITES == ("GOLDBERG", "BACH_TOCCATA", "MOUNTAIN_KING")
+    assert DEFAULT_MUSIC_SUITE == "GOLDBERG"
+    assert GameSettings().music_suite == DEFAULT_MUSIC_SUITE
+
+
+@pytest.mark.parametrize("suite", MUSIC_SUITES)
+def test_music_suite_round_trips(tmp_path: Path, suite: str) -> None:
+    path = tmp_path / "settings.json"
+    save_settings(path, GameSettings(music_suite=suite))
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    assert payload["music_suite"] == suite
+    assert load_settings(path).music_suite == suite
+
+
+@pytest.mark.parametrize("value", [None, "NONSENSE", 5, ["GOLDBERG"], True])
+def test_music_suite_invalid_falls_back(tmp_path: Path, value) -> None:
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps({"music_suite": value}), encoding="utf-8")
+    assert load_settings(path).music_suite == DEFAULT_MUSIC_SUITE
+
+
+def test_music_suite_save_repairs_invalid_value(tmp_path: Path) -> None:
+    path = tmp_path / "settings.json"
+    save_settings(path, GameSettings(music_suite="bogus"))
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    assert payload["music_suite"] == DEFAULT_MUSIC_SUITE
 
 
 def test_ritual_word_presets_valid_and_distinct() -> None:

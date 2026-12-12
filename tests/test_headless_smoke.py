@@ -981,12 +981,36 @@ def test_ritual_overlay_uses_combatants_beam_orb_and_header(monkeypatch) -> None
 
 
 def test_sound_constants() -> None:
+    from src.core.difficulty import MUSIC_SUITES
     from src.render import sound_fx
 
     assert sound_fx.SAMPLE_RATE == 22050
     assert sound_fx.STYLES == ("chiptune", "metal")
     assert sound_fx.TRACKS == ("title", "dungeon", "ritual")
     assert len(sound_fx.SFX_NAMES) == 10
+    assert MUSIC_SUITES == ("GOLDBERG", "BACH_TOCCATA", "MOUNTAIN_KING")
+    assert sound_fx.SUITES == MUSIC_SUITES
+    assert sound_fx.DEFAULT_SUITE == "GOLDBERG"
+
+
+def test_suite_arrangement_and_four_key_cache() -> None:
+    from src.render import sound_fx
+
+    for track in sound_fx.TRACKS:
+        assert sound_fx.suite_arrangement("GOLDBERG", track) == (
+            sound_fx.goldberg_arrangement(track)
+        )
+
+    rate = TRACK_TEST_RATE
+    default = sound_fx.synth_track("chiptune", "title", rate)
+    explicit = sound_fx.synth_track("chiptune", "title", rate, suite="GOLDBERG")
+    key = (sound_fx.DEFAULT_SUITE, "chiptune", "title", rate)
+    assert key in sound_fx._TRACK_CACHE, "memory cache key must be a 4-tuple"
+    assert default is explicit, "repeated calls must return the same cached object"
+
+    other = sound_fx.synth_track("chiptune", "title", rate, suite="MOUNTAIN_KING")
+    assert ("MOUNTAIN_KING", "chiptune", "title", rate) in sound_fx._TRACK_CACHE
+    assert other is not default, "a distinct suite must be a distinct cache entry"
 
 
 def test_sound_tracks_are_int16_deterministic_and_seamless() -> None:
@@ -1007,7 +1031,7 @@ def test_sound_tracks_are_int16_deterministic_and_seamless() -> None:
             assert abs(samples[-1]) <= 600
 
     for style, track in (("chiptune", "ritual"), ("metal", "title")):
-        key = (style, track, rate)
+        key = (sound_fx.DEFAULT_SUITE, style, track, rate)
         warm = sound_fx.synth_track(style, track, rate)
         sound_fx._TRACK_CACHE.pop(key, None)
         try:
@@ -1118,8 +1142,13 @@ def test_metal_rate_cap_resamples_to_requested_length(monkeypatch) -> None:
         return []
 
     monkeypatch.setattr(sound_fx, "_metal_section", cheap_section)
+    monkeypatch.setattr(sound_fx, "_fit", lambda samples, length: [])
+    monkeypatch.setattr(
+        sound_fx, "_apply_movement_dynamics", lambda buffer, *a, **k: buffer
+    )
+    monkeypatch.setattr(sound_fx, "_crash", lambda *a, **k: [])
     targets = cheap_resample_spy(monkeypatch)
-    key = ("metal", "title", sound_fx.SAMPLE_RATE)
+    key = (sound_fx.DEFAULT_SUITE, "metal", "title", sound_fx.SAMPLE_RATE)
     sound_fx._TRACK_CACHE.pop(key, None)
     try:
         assert sound_fx.METAL_SYNTH_RATE_CAP < sound_fx.SAMPLE_RATE
@@ -1293,7 +1322,7 @@ def test_metal_tracks_byte_deterministic_across_cache_clears() -> None:
     from src.render import sound_fx
 
     for track in sound_fx.TRACKS:
-        key = ("metal", track, CACHE_CLEAR_RATE)
+        key = (sound_fx.DEFAULT_SUITE, "metal", track, CACHE_CLEAR_RATE)
         warm = sound_fx.synth_track("metal", track, CACHE_CLEAR_RATE)
         sound_fx._TRACK_CACHE.pop(key, None)
         try:
@@ -1338,7 +1367,7 @@ def test_crash_is_overlaid_at_section_boundaries(monkeypatch) -> None:
     from src.render import sound_fx
 
     rate = TRACK_TEST_RATE
-    key = ("metal", "dungeon", rate)
+    key = (sound_fx.DEFAULT_SUITE, "metal", "dungeon", rate)
     warm = sound_fx.synth_track("metal", "dungeon", rate)
     with_crash = list(warm)
     sound_fx._TRACK_CACHE.pop(key, None)
@@ -1482,8 +1511,12 @@ def test_chiptune_rate_cap_resamples_to_requested_length(monkeypatch) -> None:
         return []
 
     monkeypatch.setattr(sound_fx, "_chiptune_section", cheap_section)
+    monkeypatch.setattr(sound_fx, "_fit", lambda samples, length: [])
+    monkeypatch.setattr(
+        sound_fx, "_apply_movement_dynamics", lambda buffer, *a, **k: buffer
+    )
     targets = cheap_resample_spy(monkeypatch)
-    key = ("chiptune", "title", sound_fx.SAMPLE_RATE)
+    key = (sound_fx.DEFAULT_SUITE, "chiptune", "title", sound_fx.SAMPLE_RATE)
     sound_fx._TRACK_CACHE.pop(key, None)
     try:
         assert sound_fx.CHIPTUNE_SYNTH_RATE_CAP < sound_fx.SAMPLE_RATE
@@ -1565,7 +1598,7 @@ def test_chiptune_removes_16bar_helpers_and_keeps_cache_semantics() -> None:
     assert not hasattr(sound_fx, "_chiptune_32bar")
     assert hasattr(sound_fx, "_chiptune_suite")
 
-    key = ("chiptune", "dungeon", TRACK_TEST_RATE)
+    key = (sound_fx.DEFAULT_SUITE, "chiptune", "dungeon", TRACK_TEST_RATE)
     first = sound_fx.synth_track("chiptune", "dungeon", TRACK_TEST_RATE)
     assert key in sound_fx._TRACK_CACHE
     second = sound_fx.synth_track("chiptune", "dungeon", TRACK_TEST_RATE)
@@ -2087,7 +2120,7 @@ def test_sound_manager_dummy_mixer_and_track_cache(monkeypatch) -> None:
 
     builds = {"count": 0}
 
-    def spy(style, track, sample_rate):
+    def spy(suite, style, track, sample_rate):
         import array
 
         builds["count"] += 1
@@ -2095,8 +2128,8 @@ def test_sound_manager_dummy_mixer_and_track_cache(monkeypatch) -> None:
 
     monkeypatch.setattr(sound_fx, "_build_track", spy)
     warm_keys = [
-        ("chiptune", "title", TRACK_TEST_RATE),
-        ("chiptune", "dungeon", TRACK_TEST_RATE),
+        (sound_fx.DEFAULT_SUITE, "chiptune", "title", TRACK_TEST_RATE),
+        (sound_fx.DEFAULT_SUITE, "chiptune", "dungeon", TRACK_TEST_RATE),
     ]
     warm = {key: sound_fx._TRACK_CACHE.pop(key, None) for key in warm_keys}
     try:
@@ -2110,7 +2143,7 @@ def test_sound_manager_dummy_mixer_and_track_cache(monkeypatch) -> None:
             else:
                 sound_fx._TRACK_CACHE.pop(key, None)
 
-    key = ("metal", "ritual", CACHE_CLEAR_RATE)
+    key = (sound_fx.DEFAULT_SUITE, "metal", "ritual", CACHE_CLEAR_RATE)
     saved = sound_fx._TRACK_CACHE.pop(key, None)
     try:
         first = sound_fx.synth_track("metal", "ritual", CACHE_CLEAR_RATE)
@@ -2164,7 +2197,7 @@ def test_sound_no_file_reads(monkeypatch) -> None:
 
     monkeypatch.setattr(builtins, "open", forbidden)
     assert len(sound_fx.synth_sfx("hit_enemy", DETAIL_RATE)) > 0
-    key = ("metal", "title", TRACK_TEST_RATE)
+    key = (sound_fx.DEFAULT_SUITE, "metal", "title", TRACK_TEST_RATE)
     saved = sound_fx._TRACK_CACHE.pop(key, None)
     try:
         assert len(sound_fx.synth_track("metal", "title", TRACK_TEST_RATE)) > 0
@@ -3216,28 +3249,28 @@ def test_track_cache_is_lazy_per_track(monkeypatch) -> None:
 
     from src.render import sound_fx
 
-    builds: list[tuple[str, str, int]] = []
+    builds: list[tuple[str, str, str, int]] = []
 
-    def spy(style, track, sample_rate):
-        builds.append((style, track, sample_rate))
+    def spy(suite, style, track, sample_rate):
+        builds.append((suite, style, track, sample_rate))
         return array.array("h", [1, 2, 3, 4])
 
     monkeypatch.setattr(sound_fx, "_build_track", spy)
     saved = dict(sound_fx._TRACK_CACHE)
     sound_fx._TRACK_CACHE.clear()
-    key_a = ("chiptune", "title", TRACK_TEST_RATE)
-    key_b = ("metal", "ritual", TRACK_TEST_RATE)
+    key_a = (sound_fx.DEFAULT_SUITE, "chiptune", "title", TRACK_TEST_RATE)
+    key_b = (sound_fx.DEFAULT_SUITE, "metal", "ritual", TRACK_TEST_RATE)
     try:
-        sound_fx.synth_track(*key_a)
+        sound_fx.synth_track(key_a[1], key_a[2], key_a[3])
         assert len(sound_fx._TRACK_CACHE) == 1
         assert set(sound_fx._TRACK_CACHE) == {key_a}
         assert builds == [key_a]
 
-        sound_fx.synth_track(*key_b)
+        sound_fx.synth_track(key_b[1], key_b[2], key_b[3])
         assert len(sound_fx._TRACK_CACHE) == 2
         assert builds == [key_a, key_b]
 
-        sound_fx.synth_track(*key_a)
+        sound_fx.synth_track(key_a[1], key_a[2], key_a[3])
         assert len(builds) == 2, "a cache hit must not rebuild the track"
         assert len(sound_fx._TRACK_CACHE) == 2
     finally:
@@ -3259,7 +3292,7 @@ def test_dummy_audio_deterministic_both_styles() -> None:
             manager.play_sfx("ritual_win")
 
             for track in sound_fx.TRACKS:
-                key = (style, track, CACHE_CLEAR_RATE)
+                key = (sound_fx.DEFAULT_SUITE, style, track, CACHE_CLEAR_RATE)
                 warm = sound_fx.synth_track(style, track, rate)
                 sound_fx._TRACK_CACHE.pop(key, None)
                 try:
@@ -3716,13 +3749,13 @@ def _counting_build(monkeypatch, sound_fx, delay=0.0):
     import time
 
     lock = threading.Lock()
-    builds: list[tuple[str, str, int]] = []
+    builds: list[tuple[str, str, str, int]] = []
 
-    def fake_build(style, track, sample_rate):
+    def fake_build(suite, style, track, sample_rate):
         if delay:
             time.sleep(delay)
         with lock:
-            builds.append((style, track, sample_rate))
+            builds.append((suite, style, track, sample_rate))
         return array.array("h", [1, 2, 3, 4])
 
     monkeypatch.setattr(sound_fx, "_build_track", fake_build)
@@ -3785,11 +3818,14 @@ def test_preload_all_tracks_thread_safe(monkeypatch, _fresh_track_cache) -> None
 
     assert errors == []
     assert all(not thread.is_alive() for thread in threads)
-    assert len(builds) == 6, builds
-    assert len({(style, track) for style, track, _ in builds}) == 6
-    assert len(sound_fx._TRACK_CACHE) == 6
+    assert len(builds) == 18, builds
+    assert len({(suite, style, track) for suite, style, track, _ in builds}) == 18
+    assert len(sound_fx._TRACK_CACHE) == 18
     assert set(sound_fx._TRACK_CACHE) == {
-        (style, track, 2000) for style in sound_fx.STYLES for track in sound_fx.TRACKS
+        (suite, style, track, 2000)
+        for suite in sound_fx.SUITES
+        for style in sound_fx.STYLES
+        for track in sound_fx.TRACKS
     }
 
 
@@ -3798,34 +3834,39 @@ def test_preload_disk_cache_hit(monkeypatch, tmp_path, _fresh_track_cache) -> No
     builds = _counting_build(monkeypatch, sound_fx)
 
     first = sound_fx.preload_all_tracks(sample_rate=2000, cache_dir=tmp_path)
-    assert len(first) == 6
-    assert len(builds) == 6
-    assert len(list(tmp_path.glob("*.pcm"))) == 6
-    assert len(list(tmp_path.glob("*.json"))) == 6
+    assert len(first) == 18
+    assert len(builds) == 18
+    assert len(list(tmp_path.glob("*.pcm"))) == 18
+    assert len(list(tmp_path.glob("*.json"))) == 18
     assert len(list(tmp_path.glob("*.tmp"))) == 0
 
     sound_fx._TRACK_CACHE.clear()
     builds.clear()
     second = sound_fx.preload_all_tracks(sample_rate=2000, cache_dir=tmp_path)
 
-    assert len(second) == 6
+    assert len(second) == 18
     assert builds == []
-    assert len(sound_fx._TRACK_CACHE) == 6
+    assert len(sound_fx._TRACK_CACHE) == 18
     assert set(sound_fx._TRACK_CACHE) == {
-        (style, track, 2000) for style in sound_fx.STYLES for track in sound_fx.TRACKS
+        (suite, style, track, 2000)
+        for suite in sound_fx.SUITES
+        for style in sound_fx.STYLES
+        for track in sound_fx.TRACKS
     }
 
 
 def test_preload_disk_cache_miss_and_corrupt_fallback(
     monkeypatch, tmp_path, _fresh_track_cache
 ) -> None:
+    import json
+
     sound_fx = _fresh_track_cache
     builds = _counting_build(monkeypatch, sound_fx)
 
-    assert len(sound_fx.preload_all_tracks(sample_rate=2000, cache_dir=tmp_path)) == 6
-    assert len(builds) == 6
+    assert len(sound_fx.preload_all_tracks(sample_rate=2000, cache_dir=tmp_path)) == 18
+    assert len(builds) == 18
 
-    broken = ("chiptune", "title", 2000)
+    broken = ("MOUNTAIN_KING", "chiptune", "title", 2000)
     pcm_path, header_path = sound_fx._disk_entry_paths(*broken, tmp_path)
     pcm_path.write_bytes(b"corrupt")
     header_path.write_text("{not valid json", encoding="utf-8")
@@ -3834,10 +3875,20 @@ def test_preload_disk_cache_miss_and_corrupt_fallback(
     builds.clear()
     completed = sound_fx.preload_all_tracks(sample_rate=2000, cache_dir=tmp_path)
 
-    assert len(completed) == 6
+    assert len(completed) == 18
     assert builds == [broken]
-    assert len(sound_fx._TRACK_CACHE) == 6
+    assert len(sound_fx._TRACK_CACHE) == 18
     assert pcm_path.exists() and header_path.exists()
+
+    header = json.loads(header_path.read_text(encoding="utf-8"))
+    assert header["suite"] == "MOUNTAIN_KING", "disk header must record the suite"
+
+    header["suite"] = "GOLDBERG"
+    header_path.write_text(json.dumps(header), encoding="utf-8")
+    sound_fx._TRACK_CACHE.clear()
+    builds.clear()
+    assert len(sound_fx.preload_all_tracks(sample_rate=2000, cache_dir=tmp_path)) == 18
+    assert builds == [broken], "a suite mismatch must rebuild only that key"
 
 
 def test_preload_priority_and_none_cache_dir(
@@ -3853,13 +3904,21 @@ def test_preload_priority_and_none_cache_dir(
     with_tuple = sound_fx.preload_all_tracks(
         sample_rate=2000, cache_dir=tmp_path, priority=("metal", "ritual")
     )
-    assert with_tuple[0] == ("metal", "ritual", 2000)
+    assert with_tuple[0] == ("GOLDBERG", "metal", "ritual", 2000)
+
+    sound_fx._TRACK_CACHE.clear()
+    with_suite_tuple = sound_fx.preload_all_tracks(
+        sample_rate=2000,
+        cache_dir=tmp_path,
+        priority=("MOUNTAIN_KING", "metal", "ritual"),
+    )
+    assert with_suite_tuple[0] == ("MOUNTAIN_KING", "metal", "ritual", 2000)
 
     sound_fx._TRACK_CACHE.clear()
     with_callable = sound_fx.preload_all_tracks(
         sample_rate=2000, cache_dir=tmp_path, priority=lambda: ("metal", "dungeon")
     )
-    assert with_callable[0] == ("metal", "dungeon", 2000)
+    assert with_callable[0] == ("GOLDBERG", "metal", "dungeon", 2000)
 
 
 def _preload_app(tmp_path):
@@ -3895,11 +3954,14 @@ def test_game_app_preload_audio_starts_one_daemon_and_fills_cache(
         thread.join(timeout=60)
         assert not thread.is_alive(), "preloader did not finish within the timeout"
         expected = {
-            (style, track, TRACK_TEST_RATE)
+            (suite, style, track, TRACK_TEST_RATE)
+            for suite in sound_fx.SUITES
             for style in sound_fx.STYLES
             for track in sound_fx.TRACKS
         }
-        assert expected <= set(sound_fx._TRACK_CACHE), "preloader must warm all six keys"
+        assert expected <= set(sound_fx._TRACK_CACHE), (
+            "preloader must warm all eighteen keys"
+        )
     finally:
         if thread is not None and thread.is_alive():
             thread.join(timeout=60)
@@ -3946,7 +4008,7 @@ def test_game_app_preload_toggle_events_do_not_block_or_drop(
         assert thread is not None
         thread.join(timeout=60)
         assert not thread.is_alive()
-        assert len(sound_fx._TRACK_CACHE) >= 6
+        assert len(sound_fx._TRACK_CACHE) >= 18
     finally:
         if thread is not None and thread.is_alive():
             thread.join(timeout=60)
@@ -3966,9 +4028,11 @@ def test_game_app_deferred_track_sound_waits_for_cache(
         thread.join(timeout=60)
         assert not thread.is_alive()
 
-        key = ("chiptune", "ritual", TRACK_TEST_RATE)
+        key = (sound_fx.DEFAULT_SUITE, "chiptune", "ritual", TRACK_TEST_RATE)
         sound_fx._TRACK_CACHE.pop(key, None)
-        app.sound._track_sounds.pop(("chiptune", "ritual"), None)
+        app.sound._track_sounds.pop(
+            (sound_fx.DEFAULT_SUITE, "chiptune", "ritual"), None
+        )
 
         def boom(*_args, **_kwargs):
             raise AssertionError("deferred _track_sound must not synthesize")

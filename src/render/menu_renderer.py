@@ -18,8 +18,8 @@ MENU_BUTTON_GAP = 8
 
 OPTIONS_ROW_X = 100
 OPTIONS_ROW_W = 440
-OPTIONS_ROW_H = 22
-OPTIONS_ROW_GAP = 3
+OPTIONS_ROW_H = 20
+OPTIONS_ROW_GAP = 2
 OPTIONS_TOP = 48
 
 WORD_SLOT_COUNT = 8
@@ -149,6 +149,9 @@ class MenuRenderer:
             OptionRow("track_preview", "TRACK PREVIEW", settings.track_preview),
             OptionRow("display_mode", "DISPLAY MODE", settings.display_mode),
             OptionRow("reset_scores", "RESET HIGH SCORES", reset_value),
+            OptionRow(
+                "music_suite", "MUSIC SUITE", settings.music_suite.replace("_", " ")
+            ),
             OptionRow("back", "BACK", ""),
         ]
 

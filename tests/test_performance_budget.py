@@ -42,16 +42,16 @@ def test_performance_budget(request, tmp_path) -> None:
     from src.render import sound_fx
 
     keys = [
-        (style, track, TRACK_TEST_RATE)
+        (sound_fx.DEFAULT_SUITE, style, track, TRACK_TEST_RATE)
         for style in sound_fx.STYLES
         for track in sound_fx.TRACKS
     ]
     saved = {key: sound_fx._TRACK_CACHE.pop(key, None) for key in keys}
     try:
         audio_total = 0.0
-        for style, track, rate in keys:
+        for suite, style, track, rate in keys:
             start = time.perf_counter()
-            sound_fx.synth_track(style, track, rate)
+            sound_fx.synth_track(style, track, rate, suite=suite)
             audio_total += time.perf_counter() - start
         if prewarm_seconds is None:
             six_track_seconds = audio_total
