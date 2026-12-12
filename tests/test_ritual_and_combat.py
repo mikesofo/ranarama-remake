@@ -502,3 +502,59 @@ def test_ritual_session_restarts_fully_reset_after_win() -> None:
     assert fresh.max_time == warlock.ritual_duration
     assert fresh.slots is not won.slots
     assert "".join(fresh.slots) != TARGET_WORD
+
+
+def test_ritual_custom_target_word_is_scrambled_and_must_be_solved() -> None:
+    warlock = _warlock_for_tier(3)
+    target = "GRIMOIRE"
+    session = RitualSession.start(warlock, random.Random(77), target_word=target)
+
+    assert session.target_word == target
+    assert "".join(session.slots) != target
+    assert sorted(session.slots) == sorted(target)
+
+    for idx, expected_char in enumerate(target):
+        if session.slots[idx] == expected_char:
+            continue
+        swap_idx = next(i for i in range(idx + 1, len(target)) if session.slots[i] == expected_char)
+        session.cursor_index = idx
+        assert session.press_action() == "SELECTED"
+        session.cursor_index = swap_idx
+        result = session.press_action()
+        if "".join(session.slots) == target:
+            assert result == "WON"
+            break
+
+    assert session.outcome == "WON"
+    assert session.warlock.defeated is True
+
+
+def test_ritual_custom_target_word_rejects_different_word() -> None:
+    warlock = _warlock_for_tier(3)
+    session = RitualSession(
+        warlock,
+        list("GRIMOIRE"),
+        target_word="GRIMOIRE",
+        time_remaining=5.0,
+        max_time=5.0,
+    )
+
+    other = list("GRIMOIRE")
+    other[0], other[1] = other[1], other[0]
+    session.slots = other
+    assert session.tick(0.1) == "ACTIVE"
+    assert session.outcome == "ACTIVE"
+    assert warlock.defeated is False
+
+
+def test_ritual_duration_multiplier_scales_timers() -> None:
+    warlock = _warlock_for_tier(2)
+    base = warlock.ritual_duration
+
+    doubled = RitualSession.start(warlock, random.Random(1), duration_multiplier=2.0)
+    assert doubled.time_remaining == pytest.approx(base * 2.0)
+    assert doubled.max_time == pytest.approx(base * 2.0)
+
+    shrunk = RitualSession.start(warlock, random.Random(1), duration_multiplier=0.75)
+    assert shrunk.time_remaining == pytest.approx(base * 0.75)
+    assert shrunk.max_time == pytest.approx(base * 0.75)

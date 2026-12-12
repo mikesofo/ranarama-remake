@@ -22,10 +22,11 @@ class EnergyLoadoutState:
     current_energy: float = 100.0
     max_energy: float = 100.0
     game_over: bool = False
+    health_multiplier: float = 1.0
 
     def __post_init__(self) -> None:
         power_spell = self.spells_db[self.equipped["power"]]
-        self.max_energy = float(power_spell["power_capacity"])
+        self.max_energy = float(power_spell["power_capacity"]) * self.health_multiplier
         self.current_energy = self.max_energy
 
     def get_spell(self, category: SpellCategory) -> dict[str, Any]:
@@ -37,7 +38,7 @@ class EnergyLoadoutState:
         self.unlocked.add(spell_id)
         self.equipped[cat] = spell_id
         if cat == "power":
-            self.max_energy = float(spell["power_capacity"])
+            self.max_energy = float(spell["power_capacity"]) * self.health_multiplier
             self.current_energy = self.max_energy
 
     @property
@@ -133,6 +134,6 @@ class EnergyLoadoutState:
         self.unlocked.discard(active_power_id)
         self.equipped["power"] = "power_1_mortal"
         mortal = self.spells_db["power_1_mortal"]
-        self.max_energy = float(mortal["power_capacity"])
+        self.max_energy = float(mortal["power_capacity"]) * self.health_multiplier
         self.current_energy = self.max_energy * 0.75
         return True

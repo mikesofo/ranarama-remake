@@ -1,0 +1,91 @@
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from pathlib import Path
+
+from src.core.difficulty import (
+    DEFAULT_RITUAL_WORD,
+    DIFFICULTY_DEFAULT,
+    MUSIC_STYLES,
+    is_valid_ritual_word,
+    normalize_difficulty,
+)
+
+DEFAULT_SETTINGS_PATH = Path("settings.json")
+DEFAULT_MUSIC_VOLUME = 0.7
+DEFAULT_SFX_VOLUME = 0.8
+DEFAULT_MUSIC_STYLE = MUSIC_STYLES[0]
+
+
+def _clamp_volume(value: object, default: float) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return default
+    return max(0.0, min(1.0, round(float(value) * 10) / 10))
+
+
+def _coerce_bool(value: object, default: bool) -> bool:
+    return value if isinstance(value, bool) else default
+
+
+@dataclass(slots=True)
+class GameSettings:
+    music_volume: float = DEFAULT_MUSIC_VOLUME
+    sfx_volume: float = DEFAULT_SFX_VOLUME
+    music_style: str = DEFAULT_MUSIC_STYLE
+    muted: bool = False
+    difficulty: str = DIFFICULTY_DEFAULT
+    ritual_word: str = DEFAULT_RITUAL_WORD
+    screen_flash: bool = True
+
+
+def load_settings(path: Path) -> GameSettings:
+    settings = GameSettings()
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return settings
+    if not isinstance(payload, dict):
+        return settings
+
+    settings.music_volume = _clamp_volume(payload.get("music_volume"), DEFAULT_MUSIC_VOLUME)
+    settings.sfx_volume = _clamp_volume(payload.get("sfx_volume"), DEFAULT_SFX_VOLUME)
+
+    style = payload.get("music_style")
+    settings.music_style = style if style in MUSIC_STYLES else DEFAULT_MUSIC_STYLE
+
+    settings.muted = _coerce_bool(payload.get("muted"), False)
+    settings.difficulty = normalize_difficulty(payload.get("difficulty"))
+
+    word = payload.get("ritual_word")
+    settings.ritual_word = word if is_valid_ritual_word(word) else DEFAULT_RITUAL_WORD
+
+    settings.screen_flash = _coerce_bool(payload.get("screen_flash"), True)
+    return settings
+
+
+def save_settings(path: Path, settings: GameSettings) -> None:
+    settings.music_volume = _clamp_volume(settings.music_volume, DEFAULT_MUSIC_VOLUME)
+    settings.sfx_volume = _clamp_volume(settings.sfx_volume, DEFAULT_SFX_VOLUME)
+    settings.music_style = (
+        settings.music_style if settings.music_style in MUSIC_STYLES else DEFAULT_MUSIC_STYLE
+    )
+    settings.difficulty = normalize_difficulty(settings.difficulty)
+    settings.ritual_word = (
+        settings.ritual_word
+        if is_valid_ritual_word(settings.ritual_word)
+        else DEFAULT_RITUAL_WORD
+    )
+    settings.muted = _coerce_bool(settings.muted, False)
+    settings.screen_flash = _coerce_bool(settings.screen_flash, True)
+
+    payload = {
+        "music_volume": settings.music_volume,
+        "sfx_volume": settings.sfx_volume,
+        "music_style": settings.music_style,
+        "muted": settings.muted,
+        "difficulty": settings.difficulty,
+        "ritual_word": settings.ritual_word,
+        "screen_flash": settings.screen_flash,
+    }
+    path.write_text(json.dumps(payload, indent=2), encoding="utf-8")

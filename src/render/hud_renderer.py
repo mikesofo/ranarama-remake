@@ -25,6 +25,9 @@ class HudRenderer:
         player: PlayerSimState,
         loadout: EnergyLoadoutState,
         ticks: int,
+        *,
+        difficulty_label: str | None = None,
+        score_multiplier: float | None = None,
     ) -> None:
         panel = pygame.Rect(HUD_X, 0, HUD_W, HUD_H)
         pygame.draw.rect(surface, (20, 22, 32), panel)
@@ -110,6 +113,12 @@ class HudRenderer:
         pygame.draw.circle(surface, (64, 216, 96), radar.center, 3)
 
         self._text(surface, "[E] GLYPH [X] EFF", x0, 336, (132, 140, 160))
+
+        if difficulty_label is not None:
+            line = difficulty_label.upper()
+            if score_multiplier is not None:
+                line = f"{line}  x{score_multiplier:.1f}"
+            self._text(surface, line, x0, 321, (200, 176, 248))
 
     def _text(
         self,

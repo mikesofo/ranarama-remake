@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 import random
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -29,7 +30,12 @@ from src.core.save_system import (
 )
 from src.render.hud_renderer import HudRenderer
 from src.render.overlay_renderer import CATEGORIES, OverlayRenderer
-from src.render.sound_fx import SoundFX
+from src.render.sound_fx import (
+    DEFAULT_CACHE_DIR,
+    SAMPLE_RATE,
+    SoundFX,
+    preload_all_tracks,
+)
 from src.render.sprite_factory import (
     LIGHT_POOL_RADII,
     LIGHT_WARM,
@@ -103,9 +109,15 @@ class GameApp:
         headless: bool = False,
         start_on_title: bool | None = None,
         save_path: Path = DEFAULT_SAVE_PATH,
+        preload_audio: bool | None = None,
+        audio_sample_rate: int = SAMPLE_RATE,
+        audio_cache_dir: Path | None = DEFAULT_CACHE_DIR,
     ) -> None:
         if not pygame.get_init():
             pygame.init()
+
+        preload_audio = (not headless) if preload_audio is None else bool(preload_audio)
+        self._preload_thread: threading.Thread | None = None
 
         flags = 0 if headless else (pygame.SCALED | pygame.RESIZABLE)
         self.screen = pygame.display.set_mode((LOGICAL_W, LOGICAL_H), flags)
@@ -118,7 +130,11 @@ class GameApp:
         self.level_configs = load_levels()
 
         self.sprites = SpriteFactory(scale=2)
-        self.sound = SoundFX(muted=headless)
+        self.sound = SoundFX(
+            muted=headless,
+            defer_missing_tracks=preload_audio,
+            track_sample_rate=int(audio_sample_rate),
+        )
         self.sound.init()
         self.hud = HudRenderer(SpriteFactory(scale=1))
         self.overlays = OverlayRenderer()
@@ -139,6 +155,30 @@ class GameApp:
         self.last_dt = 0.0
         self.running = True
         self._sync_audio_track()
+        if preload_audio:
+            self._preload_thread = threading.Thread(
+                target=self._preload_audio_worker,
+                args=(int(audio_sample_rate), audio_cache_dir),
+                name="audio-preload",
+                daemon=True,
+            )
+            self._preload_thread.start()
+
+    def _preload_audio_worker(
+        self, sample_rate: int, cache_dir: Path | None
+    ) -> None:
+        """Warm every style/track buffer off the main thread; fail silently."""
+        try:
+            preload_all_tracks(
+                sample_rate=sample_rate,
+                cache_dir=cache_dir,
+                priority=lambda: (
+                    self.sound.style,
+                    self.sound.current_track or "title",
+                ),
+            )
+        except Exception:  # noqa: BLE001 - worker must swallow all errors and exit silently
+            return
 
     def _sync_audio_track(self) -> None:
         """Keep the looping soundtrack in step with the current game mode."""

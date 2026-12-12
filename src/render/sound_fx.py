@@ -8,30 +8,44 @@ pure functions stay fast to test headless and never read audio files.
 from __future__ import annotations
 
 import array
+import hashlib
+import json
 import math
+import os
 import random
+import sys
+import threading
+from collections.abc import Callable
+from pathlib import Path
 
 import pygame
 
 SAMPLE_RATE = 22050
+DEFAULT_CACHE_DIR: Path = Path.home() / ".cache" / "ranarama-remake" / "audio"
 STYLES: tuple[str, ...] = ("chiptune", "metal")
 TRACKS: tuple[str, ...] = ("title", "dungeon", "ritual")
-METAL_BARS: int = 32
+METAL_BARS: int = 128
 METAL_BEATS_PER_BAR: int = 4
-METAL_SECTIONS: tuple[str, ...] = ("A", "A2", "B", "C")
-METAL_SECTION_BARS: int = 8
 METAL_TEMPOS: dict[str, int] = {"title": 138, "dungeon": 152, "ritual": 188}
 METAL_SYNTH_RATE_CAP: int = 11025
-_METAL_SECTION_BEATS: int = METAL_SECTION_BARS * METAL_BEATS_PER_BAR
-# Aria ground bass (one note per bar): G F# E D B C D G.
-GOLDBERG_ARIA_BASS: tuple[int, ...] = (43, 42, 40, 38, 35, 36, 38, 43)
 
-CHIPTUNE_BARS: int = 32
+CHIPTUNE_BARS: int = 128
 CHIPTUNE_BEATS_PER_BAR: int = 4
-CHIPTUNE_SECTION_BARS: int = 8
 CHIPTUNE_SYNTH_RATE_CAP: int = 11025
 CHIPTUNE_TEMPOS: dict[str, int] = {"title": 150, "dungeon": 120, "ritual": 160}
-SONG_SECTIONS: tuple[str, ...] = ("A", "A2", "B", "C")
+
+# Eight-movement (8 x 16-bar) through-composed Goldberg suite.
+MOVEMENT_BARS: int = 16
+MOVEMENT_BEATS: int = MOVEMENT_BARS * 4
+MOVEMENTS: tuple[str, ...] = ("M1", "M2", "M3", "M4", "M5", "M6", "M7", "M8")
+# Per-track movement gain curve (quiet -> loud arcs; varied but deterministic).
+_MOVEMENT_GAINS: dict[str, tuple[float, ...]] = {
+    "title": (0.55, 0.72, 0.82, 0.90, 0.98, 0.88, 0.78, 1.10),
+    "dungeon": (0.70, 0.80, 1.00, 0.90, 1.05, 0.85, 0.75, 1.15),
+    "ritual": (0.65, 0.85, 0.95, 1.00, 1.05, 0.70, 1.10, 1.25),
+}
+# Aria ground bass (one note per bar): G F# E D B C D G.
+GOLDBERG_ARIA_BASS: tuple[int, ...] = (43, 42, 40, 38, 35, 36, 38, 43)
 PERCUSSION_SUBDIVISION: int = 16
 STYLE_VOICES: dict[str, tuple[str, ...]] = {
     "chiptune": ("lead", "counter", "bass", "rhythm", "percussion"),
@@ -54,6 +68,298 @@ SFX_NAMES: frozenset[str] = frozenset(
 
 _TRACK_CACHE: dict[tuple[str, str, int], array.array] = {}
 _SFX_CACHE: dict[tuple[str, int], array.array] = {}
+_TRACK_LOCK = threading.RLock()
+_SOURCE_DIGEST: bytes | None = None
+
+
+def _movement(
+    variation: str,
+    name: str,
+    bass: tuple[int, ...],
+    lead: tuple[int, ...],
+    counter: tuple[int, ...],
+    *,
+    twin: bool = False,
+    climax: bool = False,
+    arpeggio: bool = False,
+    fill: bool = False,
+    texture: str = "eighths",
+    full_band_from_bar: int = 0,
+) -> dict[str, object]:
+    """Compact per-movement authoring record consumed by ``_expand_movement``.
+
+    ``full_band_from_bar`` is a sparse-intro contract: bars ``0..n-1`` render a
+    solo lead over a quiet bass, and bars ``n..`` render the full stack. ``0``
+    means the full band plays from the first bar.
+    """
+    return {
+        "variation": variation,
+        "name": name,
+        "bass": bass,
+        "lead": lead,
+        "counter": counter,
+        "twin": twin,
+        "climax": climax,
+        "arpeggio": arpeggio,
+        "fill": fill,
+        "texture": texture,
+        "full_band_from_bar": int(full_band_from_bar),
+    }
+
+
+_ARIA_BASS_16: tuple[int, ...] = GOLDBERG_ARIA_BASS * 2
+
+# Eight distinct movement specs per track; ``_expand_movement`` tiles the short
+# lead/counter motifs to 128 eighths and expands the 16-bar bass to 64 beatt roots.
+_MOVEMENT_SPECS: dict[str, tuple[dict[str, object], ...]] = {
+    "title": (
+        _movement(
+            "Aria", "Aria", _ARIA_BASS_16,
+            (74, 76, 78, 79, 81, 79, 78, 76),
+            (62, 64, 65, 67, 65, 64, 62, 60),
+            full_band_from_bar=8,
+        ),
+        _movement(
+            "Var.1", "Var.1", (43, 43, 45, 47, 43, 45, 47, 48, 43, 45, 47, 48, 47, 45, 43, 42),
+            (76, 78, 79, 81, 83, 81, 79, 78, 76, 78, 79, 81, 83, 84, 83, 81),
+            (60, 62, 64, 65, 67, 65, 64, 62, 60, 62, 64, 65, 64, 62, 60, 59),
+        ),
+        _movement(
+            "Var.7", "Siciliana", (38, 40, 41, 43, 45, 43, 41, 40, 38, 40, 41, 43, 41, 40, 38, 36),
+            (81, 83, 84, 86, 84, 83, 81, 79, 81, 83, 84, 86, 88, 86, 84, 83),
+            (57, 59, 60, 62, 60, 59, 57, 55, 57, 59, 60, 62, 60, 59, 57, 56),
+            texture="siciliana",
+        ),
+        _movement(
+            "Var.10", "Fughetta",
+            (43, 45, 47, 48, 50, 48, 47, 45, 43, 45, 47, 45, 43, 41, 40, 38),
+            (74, 76, 77, 79, 81, 82, 84, 86, 84, 82, 81, 79, 77, 76, 74, 72),
+            (50, 52, 53, 55, 57, 55, 53, 52, 50, 52, 53, 55, 53, 52, 50, 48),
+            fill=True, texture="fughetta",
+        ),
+        _movement(
+            "Var.13", "Ornate soprano",
+            (40, 41, 43, 45, 47, 45, 43, 41, 40, 41, 43, 45, 43, 41, 40, 38),
+            (86, 88, 89, 91, 89, 88, 86, 84, 86, 88, 89, 91, 93, 91, 89, 88),
+            (53, 55, 57, 59, 57, 55, 53, 52, 53, 55, 57, 59, 57, 55, 53, 52),
+            texture="ornate",
+        ),
+        _movement(
+            "Var.21", "G-minor canon",
+            (43, 41, 40, 38, 41, 43, 45, 43, 40, 38, 36, 38, 40, 41, 43, 45),
+            (79, 77, 76, 74, 77, 79, 81, 79, 76, 74, 72, 74, 76, 77, 79, 81),
+            (55, 53, 52, 50, 53, 55, 57, 55, 52, 50, 48, 50, 52, 53, 55, 57),
+            texture="canon",
+        ),
+        _movement(
+            "Var.30", "Quodlibet",
+            (43, 45, 47, 43, 48, 47, 45, 43, 41, 43, 45, 41, 47, 45, 43, 41),
+            (74, 77, 79, 81, 79, 77, 74, 72, 74, 77, 79, 81, 84, 81, 79, 77),
+            (50, 53, 55, 57, 55, 53, 50, 48, 50, 53, 55, 57, 53, 50, 48, 47),
+            texture="quodlibet",
+        ),
+        _movement(
+            "Aria da capo", "Harmonized Aria da Capo", _ARIA_BASS_16,
+            (74, 76, 78, 79, 81, 83, 81, 79, 78, 76, 74, 76, 78, 79, 81, 83),
+            (62, 64, 65, 67, 69, 67, 65, 64, 62, 64, 65, 67, 65, 64, 62, 60),
+            fill=True,
+        ),
+    ),
+    "dungeon": (
+        _movement(
+            "Var.2", "Var.2",
+            (38, 38, 36, 36, 34, 34, 38, 38, 38, 40, 41, 43, 38, 40, 41, 43),
+            (62, 64, 65, 67, 69, 71, 72, 74, 72, 71, 69, 67, 65, 64, 62, 60),
+            (50, 52, 53, 55, 53, 52, 50, 48, 50, 52, 53, 55, 53, 52, 50, 48),
+            fill=True, texture="sixteenths",
+        ),
+        _movement(
+            "Var.4", "Var.4",
+            (38, 40, 41, 43, 38, 40, 41, 43, 36, 38, 40, 41, 36, 38, 40, 41),
+            (64, 65, 67, 69, 71, 72, 74, 76, 74, 72, 71, 69, 67, 65, 64, 62),
+            (55, 53, 52, 50, 52, 53, 55, 57, 55, 53, 52, 50, 52, 53, 55, 56),
+            texture="sixteenths",
+        ),
+        _movement(
+            "Var.8", "Cross-hand 16ths",
+            (34, 34, 36, 38, 34, 34, 41, 38, 34, 36, 38, 40, 41, 40, 38, 36),
+            (67, 69, 71, 72, 74, 76, 77, 79, 77, 76, 74, 72, 71, 69, 67, 65),
+            (48, 50, 52, 53, 52, 50, 48, 47, 48, 50, 52, 53, 52, 50, 48, 47),
+            fill=True, texture="cross_hand",
+        ),
+        _movement(
+            "Var.12", "Inverted canon",
+            (43, 43, 41, 41, 38, 38, 36, 36, 43, 41, 40, 38, 36, 38, 40, 43),
+            (65, 67, 69, 71, 72, 74, 76, 77, 76, 74, 72, 71, 69, 67, 65, 64),
+            (57, 55, 53, 52, 53, 55, 57, 59, 57, 55, 53, 52, 53, 55, 57, 58),
+            texture="canon",
+        ),
+        _movement(
+            "Var.15", "G-minor chromatic canon",
+            (43, 42, 41, 40, 39, 38, 37, 36, 43, 42, 41, 40, 41, 42, 43, 45),
+            (67, 66, 65, 64, 63, 62, 61, 60, 61, 62, 63, 64, 65, 66, 67, 68),
+            (52, 51, 50, 49, 48, 49, 50, 51, 52, 53, 54, 55, 54, 53, 52, 51),
+            texture="chromatic_canon",
+        ),
+        _movement(
+            "Var.18", "Rhythmic canon",
+            (38, 38, 40, 40, 41, 41, 43, 43, 38, 40, 41, 43, 41, 40, 38, 36),
+            (62, 64, 65, 67, 69, 71, 72, 74, 76, 74, 72, 71, 69, 67, 65, 64),
+            (50, 53, 55, 53, 50, 48, 47, 48, 50, 53, 55, 53, 50, 48, 47, 45),
+            texture="rhythmic_canon",
+        ),
+        _movement(
+            "Var.22", "Alla breve",
+            (36, 36, 38, 38, 40, 40, 41, 41, 43, 43, 41, 41, 40, 40, 38, 38),
+            (60, 62, 64, 65, 67, 69, 71, 72, 71, 69, 67, 65, 64, 62, 60, 59),
+            (45, 47, 48, 50, 48, 47, 45, 43, 45, 47, 48, 50, 48, 47, 45, 44),
+            texture="alla_breve",
+        ),
+        _movement(
+            "Var.26", "Rhythmic build",
+            (38, 40, 41, 43, 45, 43, 41, 40, 38, 40, 41, 43, 47, 45, 43, 41),
+            (62, 64, 65, 67, 69, 71, 72, 74, 76, 77, 76, 74, 72, 71, 69, 67),
+            (55, 57, 59, 60, 59, 57, 55, 53, 55, 57, 59, 60, 62, 60, 59, 57),
+            fill=True, texture="build",
+        ),
+    ),
+    "ritual": (
+        _movement(
+            "Var.5", "Var.5",
+            (38, 40, 41, 43, 38, 40, 41, 43, 45, 43, 41, 40, 38, 40, 41, 43),
+            (74, 76, 77, 79, 81, 83, 84, 86, 88, 89, 91, 93, 91, 89, 88, 86),
+            (62, 64, 65, 67, 65, 64, 62, 60, 62, 64, 65, 67, 65, 64, 62, 60),
+            texture="sixteenths",
+        ),
+        _movement(
+            "Var.11", "Var.11",
+            (41, 43, 45, 47, 41, 43, 45, 47, 48, 47, 45, 43, 41, 43, 45, 47),
+            (76, 77, 79, 81, 83, 84, 86, 88, 89, 91, 93, 94, 93, 91, 89, 88),
+            (67, 65, 64, 62, 64, 65, 67, 69, 67, 65, 64, 62, 64, 65, 67, 68),
+            texture="triplets",
+        ),
+        _movement(
+            "Var.14", "Var.14",
+            (43, 43, 45, 45, 41, 41, 38, 40, 43, 43, 45, 45, 47, 47, 45, 43),
+            (79, 81, 83, 84, 86, 88, 89, 91, 93, 94, 96, 98, 96, 94, 93, 91),
+            (60, 62, 64, 65, 64, 62, 60, 59, 60, 62, 64, 65, 64, 62, 60, 59),
+            fill=True, texture="trills",
+        ),
+        _movement(
+            "Var.17", "Arpeggio duel",
+            (38, 38, 40, 40, 43, 43, 45, 47, 38, 40, 41, 43, 45, 43, 41, 40),
+            (74, 76, 79, 81, 86, 84, 81, 79, 74, 76, 81, 83, 88, 86, 83, 81),
+            (69, 67, 65, 64, 65, 67, 69, 71, 69, 67, 65, 64, 65, 67, 69, 70),
+            arpeggio=True, texture="arpeggio",
+        ),
+        _movement(
+            "Var.20", "Cross-hand",
+            (45, 43, 41, 40, 38, 40, 41, 43, 45, 47, 48, 47, 45, 43, 41, 40),
+            (86, 84, 83, 81, 79, 77, 76, 74, 72, 74, 76, 77, 79, 81, 83, 84),
+            (55, 57, 59, 60, 59, 57, 55, 53, 55, 57, 59, 60, 59, 57, 55, 53),
+            texture="cross_hand",
+        ),
+        _movement(
+            "Var.25", "Half-time adagio",
+            (38, 40, 41, 43, 41, 40, 38, 36, 38, 40, 41, 43, 41, 40, 38, 36),
+            (74, 76, 77, 79, 81, 79, 77, 76, 74, 72, 71, 69, 71, 72, 74, 76),
+            (50, 52, 53, 55, 53, 52, 50, 48, 50, 52, 53, 55, 53, 52, 50, 48),
+            texture="adagio",
+        ),
+        _movement(
+            "Var.28", "Trill storm",
+            (43, 45, 43, 45, 47, 45, 47, 48, 43, 45, 43, 45, 41, 43, 41, 45),
+            (81, 84, 81, 84, 86, 84, 86, 88, 81, 84, 81, 84, 79, 81, 79, 84),
+            (72, 74, 72, 74, 76, 74, 76, 77, 72, 74, 72, 74, 71, 72, 71, 74),
+            fill=True, texture="trills",
+        ),
+        _movement(
+            "Var.29", "Toccata",
+            (38, 38, 40, 40, 43, 43, 45, 47, 48, 47, 45, 43, 40, 40, 38, 38),
+            (74, 76, 77, 79, 81, 83, 84, 86, 88, 89, 91, 93, 94, 93, 91, 89),
+            (57, 59, 60, 62, 60, 59, 57, 55, 57, 59, 60, 62, 64, 62, 60, 59),
+            twin=True, climax=True, arpeggio=True, fill=True, texture="toccata",
+        ),
+    ),
+}
+
+
+# Movement texture -> baroque ornament applied to every lead note (richer set).
+_ORNAMENT_TEXTURES: dict[str, str] = {
+    "siciliana": "grace",
+    "fughetta": "turn",
+    "ornate": "turn",
+    "quodlibet": "grace",
+    "chromatic_canon": "mordent",
+    "trills": "mordent",
+    "arpeggio": "mordent",
+    "toccata": "turn",
+}
+# Movement texture -> single leading ornament flourish for textures without a
+# per-note ornament above. Together these cover all 24 movements exactly once.
+_FALLBACK_ORNAMENTS: dict[str, str] = {
+    "eighths": "grace",
+    "sixteenths": "mordent",
+    "cross_hand": "grace",
+    "canon": "turn",
+    "rhythmic_canon": "mordent",
+    "alla_breve": "grace",
+    "build": "mordent",
+    "triplets": "grace",
+    "adagio": "grace",
+}
+# Movement texture -> (percussion subdivision, volume) for the chip groove.
+_CHIPTUNE_GROOVES: dict[str, tuple[int, float]] = {
+    "adagio": (8, 0.14),
+    "alla_breve": (8, 0.20),
+    "cross_hand": (16, 0.20),
+    "triplets": (12, 0.18),
+    "arpeggio": (12, 0.16),
+    "trills": (16, 0.16),
+    "chromatic_canon": (12, 0.16),
+    "toccata": (16, 0.22),
+}
+# Movement texture -> metal drum groove variant.
+_METAL_GROOVES: dict[str, str] = {
+    "adagio": "half_time",
+    "alla_breve": "half_time",
+    "build": "blast",
+    "toccata": "blast",
+    "trills": "blast",
+}
+
+
+def _movement_ornament(texture: str) -> str:
+    """Pick the baroque ornament for a movement texture.
+
+    Every known movement texture resolves to a real ornament: a per-note
+    ornament from ``_ORNAMENT_TEXTURES`` when designated, otherwise a single
+    leading flourish from ``_FALLBACK_ORNAMENTS`` so no movement is bare.
+    """
+    rich = _ORNAMENT_TEXTURES.get(texture)
+    if rich is not None:
+        return rich
+    return _FALLBACK_ORNAMENTS.get(texture, "grace")
+
+
+def _ornament_flourish(midi: float, sample_rate: int, ornament: str) -> list[int]:
+    """Short deterministic leading ornament (<= 0.05 s) for one pitch."""
+    if ornament == "none":
+        return []
+    return _baroque_ornament_lead(
+        [float(midi)],
+        0.04,
+        sample_rate,
+        ornament=ornament,
+        waveform="pulse",
+        duty=0.25,
+        volume=0.14,
+    )
+
+
+def _stack_parts(parts: list[list[int]]) -> list[int]:
+    """Mix a movement segment's voice parts (one spying point for tests)."""
+    return _mix(*parts)
 
 
 def _hz(midi: float) -> float:
@@ -515,13 +821,16 @@ def _metal_drums(
     sample_rate: int,
     *,
     fill: bool = False,
+    groove: str = "double_kick",
     seed: int = 900,
 ) -> list[int]:
     """Metal kit: sixteenth hi-hat grid, double-kick, backbeat snare and fill.
 
     Every sixteenth subdivision gets a hi-hat, so the shared ``_overlay`` grid
-    matches the chiptune subdivision. Kick lands on eighths, the snare on the
-    backbeat, and ``fill`` adds a sixteenth snare/tom run over the final bar.
+    matches the chiptune subdivision. ``groove`` selects the kick/snare
+    pattern (``double_kick`` eighth-note kick, ``half_time`` sparse adagio,
+    ``blast`` doubled snare) and ``fill`` adds a sixteenth snare/tom run over
+    the final bar.
     """
     total = max(1, int(beats * beat * sample_rate))
     out = [0] * total
@@ -531,9 +840,18 @@ def _metal_drums(
         start = int(s * step_beats * beat * sample_rate)
         accent = 0.03 if s % 4 == 0 else 0.0
         _overlay(out, start, _metal_hat(sample_rate, seed=seed + s, volume=0.16 + accent))
-        if s % 2 == 0:
+        if groove == "half_time":
+            kick = s % 4 == 0
+            snare = s % 16 == 8
+        elif groove == "blast":
+            kick = s % 2 == 0
+            snare = s % 4 == 2
+        else:
+            kick = s % 2 == 0
+            snare = s % 8 == 4
+        if kick:
             _overlay(out, start, _metal_kick(sample_rate, seed=seed + 1000 + s))
-        if s % 8 == 4:
+        if snare:
             _overlay(out, start, _metal_snare(sample_rate, seed=seed + 2000 + s))
         if fill and s >= steps - 16:
             _overlay(
@@ -560,14 +878,15 @@ def _gallop_bass(
 
 
 def metal_section_offsets(sample_rate: int, tempo: int | None = None) -> list[int]:
-    """Sample offsets where each of the four metal sections starts.
+    """Sample offsets where each of the eight metal movements starts.
 
     ``tempo`` defaults to the title-track tempo so the bare contract call still
     returns usable boundaries; callers splitting a specific track pass its tempo.
     """
     rate = METAL_TEMPOS["title"] if tempo is None else int(tempo)
     beat = 60.0 / rate
-    return [int(i * _METAL_SECTION_BEATS * beat * sample_rate) for i in range(4)]
+    step = int(MOVEMENT_BARS * METAL_BEATS_PER_BAR * beat * sample_rate)
+    return [i * step for i in range(len(MOVEMENTS))]
 
 
 def _power_chord(
@@ -607,19 +926,18 @@ def _crash(sample_rate: int, *, seed: int = 4242, volume: float = 0.30) -> list[
 
 
 def track_section_offsets(style: str, track: str, sample_rate: int) -> list[int]:
-    """Sample offsets where each of a track's four A/A2/B/C sections starts."""
+    """Sample offsets where each of a track's eight 16-bar movements starts."""
     if style == "chiptune":
-        tempos, bars, beats_per_bar = CHIPTUNE_TEMPOS, CHIPTUNE_BARS, CHIPTUNE_BEATS_PER_BAR
+        tempos, beats_per_bar = CHIPTUNE_TEMPOS, CHIPTUNE_BEATS_PER_BAR
     elif style == "metal":
-        tempos, bars, beats_per_bar = METAL_TEMPOS, METAL_BARS, METAL_BEATS_PER_BAR
+        tempos, beats_per_bar = METAL_TEMPOS, METAL_BEATS_PER_BAR
     else:
         raise ValueError(f"unknown style: {style!r}")
     if track not in TRACKS:
         raise ValueError(f"unknown track: {track!r}")
     beat = 60.0 / tempos[track]
-    section_bars = bars // len(SONG_SECTIONS)
-    section_beats = section_bars * beats_per_bar
-    return [int(i * section_beats * beat * sample_rate) for i in range(len(SONG_SECTIONS))]
+    step = int(MOVEMENT_BARS * beats_per_bar * beat * sample_rate)
+    return [i * step for i in range(len(MOVEMENTS))]
 
 
 def _detuned_lead(
@@ -714,6 +1032,78 @@ def _counter_melody(
                 release=release,
             )
         )
+    return out
+
+
+def _baroque_ornament_lead(
+    midis: list[float],
+    duration: float,
+    sample_rate: int,
+    *,
+    ornament: str = "none",
+    waveform: str = "pulse",
+    duty: float = 0.25,
+    volume: float = 0.2,
+) -> list[int]:
+    """Lead line with short deterministic baroque ornaments.
+
+    ``none`` plays each note once; ``grace`` slides a whole tone up into the
+    note; ``mordent`` trills note/lower-neighbour/note; ``turn`` surrounds the
+    note with upper and lower neighbours. Grace tones are capped at 0.04 s so
+    ornaments stay cheap even at low test sample rates. Ornament time is
+    reserved inside each note's ``duration`` (the main tone is shortened) and
+    every note is trimmed/padded to exactly its own length, so an ornamented
+    lead never renders longer than an unornamented one.
+    """
+    grace = min(0.04, max(0.02, duration * 0.5))
+    tone_kwargs = {
+        "waveform": waveform,
+        "duty": duty,
+        "volume": volume,
+        "release": 0.02,
+        "decay": 0.12,
+    }
+    note_len = max(1, int(duration * sample_rate))
+    out: list[int] = []
+    for midi in midis:
+        base = _hz(midi)
+        note: list[int] = []
+        if ornament == "grace":
+            note.extend(
+                _sweep(
+                    _hz(midi - 2),
+                    base,
+                    grace,
+                    sample_rate,
+                    waveform=waveform,
+                    duty=duty,
+                    volume=volume * 0.8,
+                    release=0.01,
+                )
+            )
+            note.extend(
+                _tone([base], max(0.0, duration - grace), sample_rate, **tone_kwargs)
+            )
+        elif ornament == "mordent":
+            note.extend(
+                _tone(
+                    [base], max(0.0, duration - 2 * grace), sample_rate, **tone_kwargs
+                )
+            )
+            note.extend(_tone([_hz(midi - 1)], grace, sample_rate, **tone_kwargs))
+            note.extend(_tone([base], grace, sample_rate, **tone_kwargs))
+        elif ornament == "turn":
+            note.extend(_tone([_hz(midi + 1)], grace, sample_rate, **tone_kwargs))
+            note.extend(_tone([base], grace, sample_rate, **tone_kwargs))
+            note.extend(_tone([_hz(midi - 1)], grace, sample_rate, **tone_kwargs))
+            note.extend(
+                _tone(
+                    [base], max(0.0, duration - 3 * grace), sample_rate, **tone_kwargs
+                )
+            )
+        else:
+            note.extend(_tone([base], duration, sample_rate, **tone_kwargs))
+        out.extend(_fit(note, note_len))
     return out
 
 
@@ -984,8 +1374,45 @@ def _apply_bar_dynamics(
     return out
 
 
+def _apply_movement_dynamics(
+    samples: list[int],
+    bars: int,
+    beat: float,
+    sample_rate: int,
+    *,
+    gains: list[float] | tuple[float, ...] | None = None,
+    beats_per_bar: int = 4,
+    bars_per_movement: int = MOVEMENT_BARS,
+) -> list[int]:
+    """Shape each movement by its gain, with a gentle intra-movement swell.
+
+    ``gains`` holds one value per movement (the per-track ``_MOVEMENT_GAINS``);
+    each bar additionally ramps from 82% to 100% of the movement gain so per-bar
+    RMS varies while the whole movement still follows its dynamic arc.
+    """
+    out = list(samples)
+    bar_len = int(beats_per_bar * beat * sample_rate)
+    movement_count = max(1, math.ceil(bars / bars_per_movement))
+    if gains is None:
+        curve = [(0.60, 0.75, 0.90, 1.05)[i % 4] for i in range(movement_count)]
+    else:
+        curve = [float(gains[i % len(gains)]) for i in range(movement_count)]
+    for movement in range(movement_count):
+        gain = curve[movement]
+        first_bar = movement * bars_per_movement
+        last_bar = min(bars, first_bar + bars_per_movement)
+        span = max(1, last_bar - first_bar - 1)
+        for bar in range(first_bar, last_bar):
+            bar_gain = gain * (0.82 + 0.18 * ((bar - first_bar) / span))
+            start = bar * bar_len
+            end = min(len(out), start + bar_len)
+            for i in range(start, end):
+                out[i] = int(out[i] * bar_gain)
+    return out
+
+
 def _chiptune_section(
-    section: str,
+    movement: str,
     data: dict[str, object],
     beat: float,
     sample_rate: int,
@@ -993,58 +1420,112 @@ def _chiptune_section(
     track: str,
     seed: int,
 ) -> list[int]:
-    """Render one eight-bar Goldberg section with the baroque chip palette.
+    """Render one 16-bar movement with the baroque chip palette.
 
-    Every track carries the shared ``data["bass"]`` on the warm triangle bass and
-    a light sixteenth percussion grid. The lead material is voiced on the plucked
-    dual-pulse harpsichord: title paraphrases the Aria in eighths; dungeon drives
-    the Variation 1/4 sixteenth counterpoint (``leads * 2``); ritual plays the
-    Variation 5/29 toccata in sixteenths with an optional fifth twin.
+    Every movement carries its own ``data["bass"]`` on the warm triangle bass,
+    its own lead and its explicit ``data["counter"]`` on the plucked dual-pulse
+    harpsichord, plus a light sixteenth percussion grid. Title paraphrases the
+    Aria in eighths; dungeon drives sixteenth counterpoint (``leads * 2``);
+    ritual plays the toccata in sixteenths with an optional fifth twin.
+
+    A movement record may set ``full_band_from_bar`` for a sparse intro: bars
+    before that split render the lead over a quiet bass only, then the full
+    stack enters. Title M1 uses an 8-bar solo Aria intro.
     """
     leads = [float(midi) for midi in data["leads"]]  # type: ignore[union-attr]
     bass_notes = [float(note) for note in data["bass"]]  # type: ignore[union-attr]
+    counter = [float(midi) for midi in data["counter"]]  # type: ignore[union-attr]
     twin = bool(data["twin"])
-    section_beats = CHIPTUNE_SECTION_BARS * CHIPTUNE_BEATS_PER_BAR
-    parts: list[list[int]] = [_triangle_bass(bass_notes, beat, sample_rate)]
-    if track == "title":
-        parts.append(_harpsichord(leads, beat * 0.5, sample_rate))
-        parts.append(
-            _harpsichord([midi - 12.0 for midi in leads], beat * 0.5, sample_rate, volume=0.12)
-        )
-    elif track == "dungeon":
-        sixteenth = [midi for midi in leads for _ in range(2)]
-        parts.append(_harpsichord(sixteenth, beat * 0.25, sample_rate))
-        parts.append(
-            _harpsichord(
-                [midi - 7.0 for midi in sixteenth], beat * 0.25, sample_rate, volume=0.12
-            )
-        )
-    else:
-        sixteenth = [midi for midi in leads for _ in range(2)]
-        parts.append(_harpsichord(sixteenth, beat * 0.25, sample_rate))
-        if twin:
+    fill = bool(data["fill"])
+    texture = str(data["texture"])
+    ornament = _movement_ornament(texture)
+    rich = texture in _ORNAMENT_TEXTURES
+    split = int(data.get("full_band_from_bar", 0) or 0)  # type: ignore[arg-type]
+    subdivision, percussion_volume = _CHIPTUNE_GROOVES.get(
+        texture, (PERCUSSION_SUBDIVISION, 0.18)
+    )
+
+    def _segment(start_bar: int, end_bar: int, full: bool) -> list[int]:
+        seg_leads = leads[start_bar * 8 : end_bar * 8]
+        seg_counter = counter[start_bar * 8 : end_bar * 8]
+        seg_bass = bass_notes[start_bar:end_bar]
+        seg_beats = (end_bar - start_bar) * CHIPTUNE_BEATS_PER_BAR
+        bass_volume = 0.26 if full else 0.16
+        parts: list[list[int]] = [
+            _triangle_bass(seg_bass, beat, sample_rate, volume=bass_volume)
+        ]
+        if track == "title":
+            if rich:
+                lead = _baroque_ornament_lead(
+                    seg_leads,
+                    beat * 0.5,
+                    sample_rate,
+                    ornament=ornament,
+                    waveform="pulse",
+                    duty=0.25,
+                    volume=0.18,
+                )
+            else:
+                lead = _harpsichord(seg_leads, beat * 0.5, sample_rate)
+        else:
+            sixteenth = [midi for midi in seg_leads for _ in range(2)]
+            if rich:
+                lead = _baroque_ornament_lead(
+                    sixteenth,
+                    beat * 0.25,
+                    sample_rate,
+                    ornament=ornament,
+                    waveform="pulse",
+                    duty=0.25,
+                    volume=0.18,
+                )
+            else:
+                lead = _harpsichord(sixteenth, beat * 0.25, sample_rate)
+        if start_bar == 0 and not rich:
+            lead = _mix(lead, _ornament_flourish(seg_leads[0], sample_rate, ornament))
+        parts.append(lead)
+        if full:
+            if track == "title":
+                parts.append(_harpsichord(seg_counter, beat * 0.5, sample_rate, volume=0.12))
+            else:
+                counter16 = [midi for midi in seg_counter for _ in range(2)]
+                parts.append(
+                    _harpsichord(counter16, beat * 0.25, sample_rate, volume=0.12)
+                )
+                if twin:
+                    parts.append(
+                        _harpsichord(
+                            [midi + 7.0 for midi in sixteenth],
+                            beat * 0.25,
+                            sample_rate,
+                            volume=0.12,
+                        )
+                    )
             parts.append(
-                _harpsichord(
-                    [midi + 7.0 for midi in sixteenth], beat * 0.25, sample_rate, volume=0.12
+                _percussion(
+                    seg_beats,
+                    beat,
+                    sample_rate,
+                    subdivision=subdivision,
+                    volume=percussion_volume,
+                    fill=fill,
+                    seed=seed,
                 )
             )
-    parts.append(
-        _percussion(
-            section_beats,
-            beat,
-            sample_rate,
-            volume=0.18,
-            fill=section == "B",
-            seed=seed,
-        )
-    )
-    return _mix(*parts)
+        return _stack_parts(parts)
+
+    slot = int(MOVEMENT_BARS * CHIPTUNE_BEATS_PER_BAR * beat * sample_rate)
+    if split:
+        audio = _segment(0, split, False) + _segment(split, MOVEMENT_BARS, True)
+    else:
+        audio = _segment(0, MOVEMENT_BARS, True)
+    return _fit(audio, slot)
 
 
-def _chiptune_32bar(track: str, sample_rate: int) -> array.array:
-    """Render the 32-bar Goldberg arrangement, capped synth then resampled.
+def _chiptune_suite(track: str, sample_rate: int) -> array.array:
+    """Render the 128-bar Goldberg suite, capped synth then resampled.
 
-    Sections synthesize at ``min(sample_rate, CHIPTUNE_SYNTH_RATE_CAP)`` to bound
+    Movements synthesize at ``min(sample_rate, CHIPTUNE_SYNTH_RATE_CAP)`` to bound
     CPU, then the buffer is linearly resampled to the exact requested length.
     """
     tempo = CHIPTUNE_TEMPOS[track]
@@ -1055,19 +1536,21 @@ def _chiptune_32bar(track: str, sample_rate: int) -> array.array:
     offsets = track_section_offsets("chiptune", track, synth_rate)
     arrangement = goldberg_arrangement(track)
     buffer = [0] * synth_total
-    for index, section in enumerate(SONG_SECTIONS):
+    for index, movement in enumerate(MOVEMENTS):
         start = offsets[index]
         end = offsets[index + 1] if index + 1 < len(offsets) else synth_total
         audio = _chiptune_section(
-            section,
-            arrangement[section],
+            movement,
+            arrangement[movement],
             beat,
             synth_rate,
             track=track,
             seed=100 + index,
         )
         _overlay(buffer, start, _fit(audio, end - start))
-    buffer = _apply_bar_dynamics(buffer, CHIPTUNE_BARS, beat, synth_rate)
+    buffer = _apply_movement_dynamics(
+        buffer, CHIPTUNE_BARS, beat, synth_rate, gains=_MOVEMENT_GAINS[track]
+    )
     fade = max(1, int(0.01 * synth_rate))
     for i in range(min(fade, len(buffer))):
         scale = i / fade
@@ -1077,113 +1560,163 @@ def _chiptune_32bar(track: str, sample_rate: int) -> array.array:
 
 
 def _chiptune_title(sample_rate: int) -> array.array:
-    return _chiptune_32bar("title", sample_rate)
+    return _chiptune_suite("title", sample_rate)
 
 
 def _chiptune_dungeon(sample_rate: int) -> array.array:
-    return _chiptune_32bar("dungeon", sample_rate)
+    return _chiptune_suite("dungeon", sample_rate)
 
 
 def _chiptune_ritual(sample_rate: int) -> array.array:
-    return _chiptune_32bar("ritual", sample_rate)
+    return _chiptune_suite("ritual", sample_rate)
 
 
 def _metal_section(
-    section: str,
+    movement: str,
     roots: list[float],
     lead_midis: list[float],
     beat: float,
     sample_rate: int,
     drive: float,
     *,
+    counter_notes: list[float] | None = None,
     bass_notes: list[float] | None = None,
     twin_lead: bool = False,
-    palm_mute: bool | None = None,
+    climax: bool = False,
+    fill: bool = False,
     clean_arpeggio: bool = False,
+    palm_mute: bool | None = None,
+    seed: int = 900,
+    texture: str = "eighths",
+    full_band_from_bar: int = 0,
 ) -> list[int]:
     """Four-plus metal voices: guitar, lead, counter, bass, rhythm, drums.
 
-    ``bass_notes`` optionally replaces the roots-derived gallop with one note per
-    bar (the Aria ground bass). ``twin_lead`` adds a parallel lead a fifth up for
-    the interlocking Variation 29 toccata texture. ``palm_mute`` overrides the
-    legacy section-A palm-mute rule when set; ``clean_arpeggio`` mixes the clean
-    ``_arpeggio`` voice in every section (section C already carries its own, so
-    it is not doubled). Section C is the bridge climax: a slide lead and a
-    sixteenth-note arpeggio over the section roots, with the shared percussive
-    grid. The eight-bar B section carries the snare/tom fill that leads into it.
+    The movement flags replace the old A/A2/B/C branches: ``climax`` selects the
+    slide lead and a sixteenth arpeggio; ``fill`` deepens the lead vibrato and
+    adds the drum fill; ``twin_lead`` adds a parallel lead a fifth up for the
+    Variation 29 toccata. ``counter_notes`` is the movement's explicit counter
+    line (rendered through ``_counter_melody``), while ``bass_notes`` optionally
+    replaces the roots-derived gallop with one note per bar. ``texture`` picks a
+    baroque ornament for ornate movements and a drum groove variant; ``seed``
+    derives the kit from the movement index. ``full_band_from_bar`` gives a
+    sparse intro: bars before it play the lead over a quiet bass only.
     """
-    palm = section == "A" if palm_mute is None else palm_mute
-    guitar: list[int] = []
-    for root in roots:
-        guitar.extend(_power_chord(root, beat, sample_rate, drive=drive, palm_muted=palm))
+    palm = False if palm_mute is None else palm_mute
+    ornament = _movement_ornament(texture)
+    rich = texture in _ORNAMENT_TEXTURES
+    groove = _METAL_GROOVES.get(texture, "double_kick")
+    lead_notes = [float(midi) for midi in lead_midis]
+    counter_source = [float(midi) for midi in (counter_notes or lead_midis)]
+    bar_bass = [float(note) for note in bass_notes] if bass_notes else None
+    split = int(full_band_from_bar or 0)
 
-    bar_roots = roots[::METAL_BEATS_PER_BAR]
-
-    if section == "C":
-        lead = _slide_lead(lead_midis, beat * 0.5, sample_rate, volume=0.18)
-    else:
-        lead = _detuned_lead(
-            lead_midis,
-            beat * 0.5,
-            sample_rate,
-            volume=0.18,
-            vibrato_hz=5.5 if section == "B" else 4.0,
-            vibrato_depth=0.012 if section == "B" else 0.006,
-        )
-    counter = _counter_melody(
-        lead_midis,
-        beat * 0.5,
-        sample_rate,
-        intervals=(3, 4),
-        waveform="pulse",
-        volume=0.09,
-    )
-    if bass_notes:
-        bass = []
-        for index, note in enumerate(bass_notes):
-            high = note + (12 if index % 2 else 0)
-            half_bar = beat * METAL_BEATS_PER_BAR * 0.5
-            bass.extend(_electric_bass([high], half_bar, sample_rate, volume=0.18))
-            bass.extend(_electric_bass([note], half_bar, sample_rate, volume=0.15))
-    else:
-        bass = _gallop_bass(roots, beat, sample_rate, volume=0.18)
-    rhythm = _chord_rhythm(
-        bar_roots,
-        beat,
-        sample_rate,
-        beats_per_bar=METAL_BEATS_PER_BAR,
-        triad=(0, 7, 12),
-        waveform="saw",
-        duty=0.5,
-        volume=0.09,
-    )
-    seed = 900 + METAL_SECTIONS.index(section) * 37
-    drums = _metal_drums(
-        len(roots), beat, sample_rate, fill=section == "B", seed=seed
-    )
-
-    parts = [guitar, lead, counter, bass, rhythm, drums]
-    if twin_lead:
-        parts.append(
-            _detuned_lead(
-                [midi + 7 for midi in lead_midis],
+    def _segment(start_bar: int, end_bar: int, full: bool) -> list[int]:
+        seg_roots = roots[start_bar * METAL_BEATS_PER_BAR : end_bar * METAL_BEATS_PER_BAR]
+        seg_leads = lead_notes[start_bar * 8 : end_bar * 8]
+        seg_counter = counter_source[start_bar * 8 : end_bar * 8]
+        seg_bass = bar_bass[start_bar:end_bar] if bar_bass is not None else None
+        seg_bar_roots = seg_roots[::METAL_BEATS_PER_BAR]
+        parts: list[list[int]] = []
+        if full:
+            guitar: list[int] = []
+            for root in seg_roots:
+                guitar.extend(
+                    _power_chord(root, beat, sample_rate, drive=drive, palm_muted=palm)
+                )
+            parts.append(guitar)
+        if climax:
+            lead = _slide_lead(seg_leads, beat * 0.5, sample_rate, volume=0.18)
+        elif rich:
+            lead = _baroque_ornament_lead(
+                seg_leads,
                 beat * 0.5,
                 sample_rate,
-                volume=0.12,
-                detune_cents=11.0,
-                vibrato_hz=6.0,
-                vibrato_depth=0.010,
+                ornament=ornament,
+                waveform="pulse",
+                duty=0.25,
+                volume=0.18,
             )
-        )
-    if clean_arpeggio and section != "C":
-        parts.append(
-            _arpeggio(bar_roots, beat, sample_rate, volume=0.13)
-        )
-    if section == "C":
-        parts.append(
-            _arpeggio(bar_roots, beat, sample_rate, volume=0.13)
-        )
-    return _mix(*parts)
+        else:
+            lead = _detuned_lead(
+                seg_leads,
+                beat * 0.5,
+                sample_rate,
+                volume=0.18,
+                vibrato_hz=5.5 if fill else 4.0,
+                vibrato_depth=0.012 if fill else 0.006,
+            )
+        if start_bar == 0 and (not rich or climax):
+            lead = _mix(lead, _ornament_flourish(seg_leads[0], sample_rate, ornament))
+        parts.append(lead)
+        if full:
+            parts.append(
+                _counter_melody(
+                    seg_counter,
+                    beat * 0.5,
+                    sample_rate,
+                    intervals=(3, 4),
+                    waveform="pulse",
+                    volume=0.09,
+                )
+            )
+        bass_volume = 0.18 if full else 0.12
+        if seg_bass is not None:
+            bass: list[int] = []
+            half_bar = beat * METAL_BEATS_PER_BAR * 0.5
+            for index, note in enumerate(seg_bass):
+                high = note + (12 if index % 2 else 0)
+                bass.extend(
+                    _electric_bass([high], half_bar, sample_rate, volume=bass_volume)
+                )
+                bass.extend(
+                    _electric_bass(
+                        [note], half_bar, sample_rate, volume=bass_volume * 0.85
+                    )
+                )
+        else:
+            bass = _gallop_bass(seg_roots, beat, sample_rate, volume=bass_volume)
+        parts.append(bass)
+        if full:
+            parts.append(
+                _chord_rhythm(
+                    seg_bar_roots,
+                    beat,
+                    sample_rate,
+                    beats_per_bar=METAL_BEATS_PER_BAR,
+                    triad=(0, 7, 12),
+                    waveform="saw",
+                    duty=0.5,
+                    volume=0.09,
+                )
+            )
+            parts.append(
+                _metal_drums(
+                    len(seg_roots), beat, sample_rate, fill=fill, groove=groove, seed=seed
+                )
+            )
+            if twin_lead:
+                parts.append(
+                    _detuned_lead(
+                        [midi + 7 for midi in seg_leads],
+                        beat * 0.5,
+                        sample_rate,
+                        volume=0.12,
+                        detune_cents=11.0,
+                        vibrato_hz=6.0,
+                        vibrato_depth=0.010,
+                    )
+                )
+            if clean_arpeggio or climax:
+                parts.append(_arpeggio(seg_bar_roots, beat, sample_rate, volume=0.13))
+        return _stack_parts(parts)
+
+    slot = int(MOVEMENT_BARS * METAL_BEATS_PER_BAR * beat * sample_rate)
+    if split:
+        audio = _segment(0, split, False) + _segment(split, MOVEMENT_BARS, True)
+    else:
+        audio = _segment(0, MOVEMENT_BARS, True)
+    return _fit(audio, slot)
 
 
 def _linear_resample(samples: list[int], length: int) -> list[int]:
@@ -1212,15 +1745,15 @@ def _linear_resample(samples: list[int], length: int) -> list[int]:
     return out
 
 
-def _metal_32bar(
+def _metal_suite(
     track: str,
     arrangement: dict[str, dict[str, object]],
     drive: float,
     sample_rate: int,
 ) -> array.array:
-    """Render a 32-bar Goldberg arrangement, capped-rate synth then resampled.
+    """Render the 128-bar Goldberg suite, capped-rate synth then resampled.
 
-    Section synthesis and crash/dynamics run at ``min(sample_rate,
+    Movement synthesis and crash/dynamics run at ``min(sample_rate,
     METAL_SYNTH_RATE_CAP)`` to bound CPU, then the buffer is linearly resampled
     to the exact length the caller requested.
     """
@@ -1232,131 +1765,96 @@ def _metal_32bar(
     offsets = metal_section_offsets(synth_rate, tempo)
     crash = _crash(synth_rate)
     buffer = [0] * synth_total
-    for index, section in enumerate(METAL_SECTIONS):
-        data = arrangement[section]
+    for index, movement in enumerate(MOVEMENTS):
+        data = arrangement[movement]
         start = offsets[index]
         end = offsets[index + 1] if index + 1 < len(offsets) else synth_total
-        bass_notes = data["bass"] if track == "title" else None
         audio = _metal_section(
-            section,
+            movement,
             data["roots"],  # type: ignore[arg-type]
             data["leads"],  # type: ignore[arg-type]
             beat,
             synth_rate,
             drive,
-            bass_notes=bass_notes,  # type: ignore[arg-type]
+            counter_notes=data["counter"],  # type: ignore[arg-type]
+            bass_notes=data["bass"] if track == "title" else None,  # type: ignore[arg-type]
             twin_lead=bool(data["twin"]),
+            climax=bool(data["climax"]),
+            fill=bool(data["fill"]),
+            clean_arpeggio=(track == "title" or bool(data["arpeggio"])),
             palm_mute=(track == "dungeon"),
-            clean_arpeggio=(track == "title"),
+            seed=900 + index * 37,
+            texture=str(data["texture"]),
+            full_band_from_bar=int(data["full_band_from_bar"]),
         )
         _overlay(buffer, start, _fit(audio, end - start))
-    buffer = _apply_bar_dynamics(
-        buffer, METAL_BARS, beat, synth_rate, beats_per_bar=METAL_BEATS_PER_BAR
+    buffer = _apply_movement_dynamics(
+        buffer, METAL_BARS, beat, synth_rate, gains=_MOVEMENT_GAINS[track]
     )
     for offset in offsets:
         _overlay(buffer, offset, crash)
     return _clamp(_linear_resample(buffer, target_total))
 
 
-def _section_roots(bass: list[int]) -> list[int]:
-    """Expand one root per bar to one root per beat (32 entries)."""
-    return [note for note in bass for _ in range(METAL_BEATS_PER_BAR)]
+def _tile_motif(values: object, length: int) -> list[float]:
+    """Tile a short motif to exactly ``length`` floats."""
+    motif = [float(value) for value in values]  # type: ignore[union-attr]
+    return [motif[i % len(motif)] for i in range(length)]
+
+
+def _expand_movement(spec: dict[str, object]) -> dict[str, object]:
+    """Expand a compact movement spec into the full 128-bar record."""
+    bass = [float(note) for note in spec["bass"]]  # type: ignore[union-attr]
+    roots = [note for note in bass for _ in range(METAL_BEATS_PER_BAR)]
+    eighths = MOVEMENT_BEATS * 2
+    return {
+        "variation": str(spec["variation"]),
+        "name": str(spec["name"]),
+        "roots": roots,
+        "leads": _tile_motif(spec["lead"], eighths),
+        "bass": bass,
+        "counter": _tile_motif(spec["counter"], eighths),
+        "twin": bool(spec["twin"]),
+        "climax": bool(spec["climax"]),
+        "arpeggio": bool(spec["arpeggio"]),
+        "fill": bool(spec["fill"]),
+        "texture": str(spec["texture"]),
+        "full_band_from_bar": int(spec["full_band_from_bar"]),
+    }
 
 
 def goldberg_arrangement(track: str) -> dict[str, dict[str, object]]:
-    """Explicit J.S. Bach Goldberg Variations note data for the metal tracks.
+    """Explicit J.S. Bach Goldberg Variations note data for the eight movements.
 
-    Each section carries ``roots`` (one per beat, 32), ``leads`` (one per eighth,
-    64), ``bass`` (one per bar, 8) and a ``twin`` flag. The title paraphrases the
-    Aria over the descending ground bass; the dungeon combines the syncopated
-    sixteenth counterpoint of Variation 1 with Variation 4; the ritual drives
-    Variation 5 scalar runs and the Variation 29 toccata with twin leads.
+    Each movement carries ``roots`` (one per beat, 64), ``leads`` (one per eighth,
+    128), ``bass`` (one per bar, 16), an independent ``counter`` line (128) and
+    the ``twin``/``climax``/``arpeggio``/``fill``/``texture`` flags. The title
+    paraphrases the Aria over the descending ground bass; the dungeon combines the
+    syncopated sixteenth counterpoint of Variation 1 with Variation 4; the ritual
+    drives Variation 5 scalar runs and the Variation 29 toccata with twin leads.
     """
     if track not in TRACKS:
         raise ValueError(f"unknown track: {track!r}")
-    if track == "title":
-        bass = list(GOLDBERG_ARIA_BASS)
-        roots = _section_roots(bass)
-        leads = {
-            # Ornate Aria soprano: stepwise ornaments around the ground bass.
-            "A": [74, 76, 78, 79, 81, 79, 78, 76] * 8,
-            "A2": [79, 81, 83, 84, 86, 84, 83, 81] * 8,
-            "B": [81, 83, 84, 86, 88, 86, 84, 83] * 8,
-            "C": [74, 76, 78, 79, 81, 83, 81, 79] * 8,
-        }
-        return {
-            section: {
-                "roots": list(roots),
-                # The Aria ground bass is the bass in every section.
-                "bass": list(bass),
-                "leads": list(leads[section]),
-                "twin": False,
-            }
-            for section in METAL_SECTIONS
-        }
-    if track == "dungeon":
-        bass = {
-            "A": [38, 38, 36, 36, 34, 34, 38, 38],
-            "A2": [38, 40, 41, 43, 38, 40, 41, 43],
-            "B": [34, 34, 36, 38, 34, 34, 41, 38],
-            "C": [36, 36, 34, 34, 31, 31, 34, 36],
-        }
-        # Variation 1 syncopated sixteenth counterpoint / Variation 4 material:
-        # fast stepwise scalar runs with a wide pitch span.
-        leads = {
-            "A": [62, 64, 65, 67, 69, 71, 72, 74, 72, 71, 69, 67, 65, 64, 62, 60] * 4,
-            "A2": [64, 65, 67, 69, 71, 72, 74, 76, 74, 72, 71, 69, 67, 65, 64, 62] * 4,
-            "B": [67, 69, 71, 72, 74, 76, 77, 79, 77, 76, 74, 72, 71, 69, 67, 65] * 4,
-            "C": [65, 67, 69, 71, 72, 74, 76, 77, 76, 74, 72, 71, 69, 67, 65, 64] * 4,
-        }
-        return {
-            section: {
-                "roots": _section_roots(list(bass[section])),
-                "bass": list(bass[section]),
-                "leads": list(leads[section]),
-                "twin": False,
-            }
-            for section in METAL_SECTIONS
-        }
-    bass = {
-        "A": [38, 40, 41, 43, 38, 40, 41, 43],
-        "A2": [41, 43, 45, 47, 41, 43, 45, 43],
-        "B": [43, 43, 45, 45, 41, 41, 38, 40],
-        "C": [38, 38, 40, 40, 43, 43, 45, 47],
-    }
-    # Variation 5 blazing sixteenth scalar runs + Variation 29 toccata: twin
-    # leads interlock a fifth apart over a driving bass.
-    leads = {
-        "A": [74, 76, 77, 79, 81, 83, 84, 86, 88, 89, 91, 93, 91, 89, 88, 86] * 4,
-        "A2": [76, 77, 79, 81, 83, 84, 86, 88, 89, 91, 93, 94, 93, 91, 89, 88] * 4,
-        "B": [79, 81, 83, 84, 86, 88, 89, 91, 93, 94, 96, 98, 96, 94, 93, 91] * 4,
-        "C": [74, 76, 77, 79, 81, 83, 84, 86, 88, 89, 91, 93, 94, 93, 91, 89] * 4,
-    }
     return {
-        section: {
-            "roots": _section_roots(list(bass[section])),
-            "bass": list(bass[section]),
-            "leads": list(leads[section]),
-            "twin": True,
-        }
-        for section in METAL_SECTIONS
+        movement: _expand_movement(spec)
+        for movement, spec in zip(MOVEMENTS, _MOVEMENT_SPECS[track])
     }
 
 
 def _metal_title(sample_rate: int) -> array.array:
-    return _metal_32bar(
+    return _metal_suite(
         "title", goldberg_arrangement("title"), drive=1.8, sample_rate=sample_rate
     )
 
 
 def _metal_dungeon(sample_rate: int) -> array.array:
-    return _metal_32bar(
+    return _metal_suite(
         "dungeon", goldberg_arrangement("dungeon"), drive=1.6, sample_rate=sample_rate
     )
 
 
 def _metal_ritual(sample_rate: int) -> array.array:
-    return _metal_32bar(
+    return _metal_suite(
         "ritual", goldberg_arrangement("ritual"), drive=1.9, sample_rate=sample_rate
     )
 
@@ -1444,12 +1942,191 @@ def synth_track(style: str, track: str, sample_rate: int = SAMPLE_RATE) -> array
         raise ValueError(f"unknown track: {track!r}")
     sample_rate = int(sample_rate)
     key = (style, track, sample_rate)
-    cached = _TRACK_CACHE.get(key)
-    if cached is not None:
-        return cached
-    samples = _build_track(style, track, sample_rate)
-    _TRACK_CACHE[key] = samples
-    return samples
+    with _TRACK_LOCK:
+        cached = _TRACK_CACHE.get(key)
+        if cached is not None:
+            return cached
+        samples = _build_track(style, track, sample_rate)
+        _TRACK_CACHE[key] = samples
+        return samples
+
+
+def _source_digest() -> bytes:
+    """SHA-256 of this module's source, cached; ``b""`` when unavailable."""
+    global _SOURCE_DIGEST
+    if _SOURCE_DIGEST is None:
+        try:
+            _SOURCE_DIGEST = hashlib.sha256(Path(__file__).read_bytes()).digest()
+        except OSError:
+            _SOURCE_DIGEST = b""
+    return _SOURCE_DIGEST
+
+
+def _disk_entry_paths(
+    style: str, track: str, sample_rate: int, cache_dir: Path
+) -> tuple[Path, Path]:
+    """Content-addressed ``(<key>.pcm, <key>.json)`` paths for one track."""
+    payload = (
+        _source_digest()
+        + style.encode("utf-8")
+        + b"\x00"
+        + track.encode("utf-8")
+        + b"\x00"
+        + str(int(sample_rate)).encode("ascii")
+    )
+    key = hashlib.sha256(payload).hexdigest()
+    return cache_dir / f"{key}.pcm", cache_dir / f"{key}.json"
+
+
+def _load_track_disk(
+    style: str, track: str, sample_rate: int, cache_dir: Path | None
+) -> array.array | None:
+    """Load and validate a cached track; ``None`` on any mismatch or IO error."""
+    if cache_dir is None:
+        return None
+    try:
+        pcm_path, header_path = _disk_entry_paths(style, track, sample_rate, cache_dir)
+        header = json.loads(header_path.read_text(encoding="utf-8"))
+        if not isinstance(header, dict):
+            return None
+        if header.get("style") != style or header.get("track") != track:
+            return None
+        if int(header.get("sample_rate", -1)) != int(sample_rate):
+            return None
+        if header.get("source_sha256") != _source_digest().hex():
+            return None
+        n_samples = int(header.get("n_samples", 0))
+        if n_samples <= 0:
+            return None
+        blob = pcm_path.read_bytes()
+        if len(blob) != n_samples * 2:
+            return None
+        samples = array.array("h")
+        samples.frombytes(blob)
+        if sys.byteorder != "little":
+            samples.byteswap()
+        if len(samples) != n_samples:
+            return None
+        return samples
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def _store_track_disk(
+    style: str,
+    track: str,
+    sample_rate: int,
+    samples: array.array,
+    cache_dir: Path | None,
+) -> None:
+    """Atomically persist a track; cache IO is best-effort and never raises."""
+    if cache_dir is None:
+        return
+    try:
+        pcm_path, header_path = _disk_entry_paths(style, track, sample_rate, cache_dir)
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        raw = array.array("h", samples)
+        if sys.byteorder != "little":
+            raw.byteswap()
+        pcm_tmp = pcm_path.with_name(pcm_path.name + ".tmp")
+        pcm_tmp.write_bytes(raw.tobytes())
+        os.replace(pcm_tmp, pcm_path)
+        header = {
+            "style": style,
+            "track": track,
+            "sample_rate": int(sample_rate),
+            "n_samples": len(samples),
+            "source_sha256": _source_digest().hex(),
+        }
+        header_tmp = header_path.with_name(header_path.name + ".tmp")
+        header_tmp.write_text(json.dumps(header), encoding="utf-8")
+        os.replace(header_tmp, header_path)
+    except (OSError, ValueError, TypeError):
+        return
+
+
+def preload_track(
+    style: str,
+    track: str,
+    sample_rate: int = SAMPLE_RATE,
+    cache_dir: Path | None = DEFAULT_CACHE_DIR,
+) -> array.array:
+    """Return a track from memory, else the disk cache, else synthesize.
+
+    Only the requested key's critical section is held, so concurrent batches
+    interleave per key instead of blocking on a whole run.
+    """
+    if style not in STYLES:
+        raise ValueError(f"unknown style: {style!r}")
+    if track not in TRACKS:
+        raise ValueError(f"unknown track: {track!r}")
+    sample_rate = int(sample_rate)
+    key = (style, track, sample_rate)
+    with _TRACK_LOCK:
+        cached = _TRACK_CACHE.get(key)
+        if cached is not None:
+            return cached
+        samples = _load_track_disk(style, track, sample_rate, cache_dir)
+        if samples is not None:
+            _TRACK_CACHE[key] = samples
+            return samples
+        samples = _build_track(style, track, sample_rate)
+        _TRACK_CACHE[key] = samples
+        _store_track_disk(style, track, sample_rate, samples, cache_dir)
+        return samples
+
+
+def preload_all_tracks(
+    sample_rate: int = SAMPLE_RATE,
+    cache_dir: Path | None = DEFAULT_CACHE_DIR,
+    priority: tuple[str, str] | Callable[[], tuple[str, str] | None] | None = None,
+) -> list[tuple[str, str, int]]:
+    """Warm every ``STYLES x TRACKS`` track, live priority combo first.
+
+    ``priority`` is a ``(style, track)`` tuple or a zero-argument callable
+    re-evaluated before each key, so a live style/track change jumps the queue.
+    Keys already in memory are skipped. Returns the keys warmed this call.
+    """
+    sample_rate = int(sample_rate)
+    completed: list[tuple[str, str, int]] = []
+    scheduled: set[tuple[str, str]] = set()
+
+    def _priority_pair() -> tuple[str, str] | None:
+        candidate = priority() if callable(priority) else priority
+        if not isinstance(candidate, tuple) or len(candidate) != 2:
+            return None
+        style, track = candidate
+        if style in STYLES and track in TRACKS:
+            return (style, track)
+        return None
+
+    def _take(pair: tuple[str, str]) -> None:
+        style, track = pair
+        scheduled.add(pair)
+        if (style, track, sample_rate) in _TRACK_CACHE:
+            return
+        preload_track(style, track, sample_rate, cache_dir)
+        completed.append((style, track, sample_rate))
+
+    for _ in range(len(STYLES) * len(TRACKS)):
+        pair = _priority_pair()
+        if pair is None or pair in scheduled:
+            break
+        _take(pair)
+
+    for style in STYLES:
+        for track in TRACKS:
+            pair = (style, track)
+            if pair in scheduled:
+                continue
+            jump = _priority_pair()
+            if jump is not None and jump not in scheduled:
+                _take(jump)
+                if pair in scheduled:
+                    continue
+            _take(pair)
+
+    return completed
 
 
 def synth_sfx(name: str, sample_rate: int = SAMPLE_RATE) -> array.array:
@@ -1476,11 +2153,22 @@ class SoundFX:
     no-op while the desired track and style are still recorded for tests.
     """
 
-    def __init__(self, *, muted: bool = False, style: str = "chiptune") -> None:
+    def __init__(
+        self,
+        *,
+        muted: bool = False,
+        style: str = "chiptune",
+        defer_missing_tracks: bool = False,
+        track_sample_rate: int = SAMPLE_RATE,
+    ) -> None:
         if style not in STYLES:
             raise ValueError(f"unknown style: {style!r}")
         self.muted = bool(muted)
+        self.music_volume: float = 1.0
+        self.sfx_volume: float = 1.0
         self._style = style
+        self._defer_missing_tracks = bool(defer_missing_tracks)
+        self._track_sample_rate = int(track_sample_rate)
         self._enabled = False
         self._current_track: str | None = None
         self._playing: pygame.mixer.Sound | None = None
@@ -1548,7 +2236,6 @@ class SoundFX:
         if was_playing:
             self._stop_loop()
         self._style = style
-        self._track_sounds.clear()
         if was_playing:
             self._start_current()
 
@@ -1557,6 +2244,21 @@ class SoundFX:
         new_style = STYLES[(index + 1) % len(STYLES)]
         self.set_style(new_style)
         return new_style
+
+    def set_music_volume(self, volume: float) -> None:
+        self.music_volume = max(0.0, min(1.0, float(volume)))
+        channel = self._music_channel
+        if channel is None or not self._enabled:
+            return
+        try:
+            if pygame.mixer.get_init() is None:
+                return
+            channel.set_volume(self.music_volume)
+        except pygame.error:
+            self._enabled = False
+
+    def set_sfx_volume(self, volume: float) -> None:
+        self.sfx_volume = max(0.0, min(1.0, float(volume)))
 
     def set_muted(self, muted: bool) -> None:
         muted = bool(muted)
@@ -1604,6 +2306,7 @@ class SoundFX:
                 return
             self._sfx_sounds[name] = sound
         try:
+            sound.set_volume(self.sfx_volume)
             sound.play()
         except pygame.error:
             self._enabled = False
@@ -1619,6 +2322,9 @@ class SoundFX:
             return
         try:
             sound = self._track_sound(self._current_track)
+            if sound is None:
+                return
+            channel.set_volume(self.music_volume)
             channel.play(sound, loops=-1)
         except pygame.error:
             self._enabled = False
@@ -1638,12 +2344,20 @@ class SoundFX:
         except pygame.error:
             self._enabled = False
 
-    def _track_sound(self, name: str) -> pygame.mixer.Sound:
+    def _track_sound(self, name: str) -> pygame.mixer.Sound | None:
         key = (self._style, name)
         sound = self._track_sounds.get(key)
-        if sound is None:
-            sound = self._to_sound(synth_track(self._style, name))
+        if sound is not None:
+            return sound
+        if self._defer_missing_tracks:
+            samples = _TRACK_CACHE.get((self._style, name, self._track_sample_rate))
+            if samples is None:
+                return None
+            sound = self._to_sound(samples)
             self._track_sounds[key] = sound
+            return sound
+        sound = self._to_sound(synth_track(self._style, name))
+        self._track_sounds[key] = sound
         return sound
 
     def _to_sound(self, samples: array.array) -> pygame.mixer.Sound:

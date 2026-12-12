@@ -60,3 +60,34 @@ def test_glyph_of_power_and_apocalypse_effect(spells_db: dict) -> None:
     msg = cast_active_effect_spell(lvl, player, state, rng)
     assert msg == "Apocalypse unleashed"
     assert all(r.explored for r in lvl.rooms.values())
+
+
+def _minimal_spells_db() -> dict:
+    return {
+        "power_1_mortal": {
+            "category": "power",
+            "power_capacity": 100.0,
+            "is_fatal_on_burnout": True,
+        },
+        "power_2_psychic": {"category": "power", "power_capacity": 200.0},
+        "off_1_lap": {"category": "offensive"},
+        "def_1_protect": {"category": "defensive"},
+        "eff_1_find": {"category": "effect"},
+    }
+
+
+def test_health_multiplier_scales_power_capacity_and_burnout() -> None:
+    for multiplier in (3.0, 2.0, 1.0):
+        state = EnergyLoadoutState(spells_db=_minimal_spells_db(), health_multiplier=multiplier)
+        assert state.max_energy == 100.0 * multiplier
+        assert state.current_energy == state.max_energy
+
+        state.equip_spell("power_2_psychic")
+        assert state.max_energy == 200.0 * multiplier
+        assert state.current_energy == state.max_energy
+
+        burned = state.spend_energy(9999.0)
+        assert burned is True
+        assert state.equipped["power"] == "power_1_mortal"
+        assert state.max_energy == 100.0 * multiplier
+        assert state.current_energy == state.max_energy * 0.75

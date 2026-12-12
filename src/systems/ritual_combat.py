@@ -58,6 +58,7 @@ class RitualSession:
     max_time: float = 18.0
     outcome: str = "ACTIVE"  # "ACTIVE" | "WON" | "LOST"
     adjacent_only: bool = False
+    target_word: str = TARGET_WORD
 
     @classmethod
     def start(
@@ -66,25 +67,29 @@ class RitualSession:
         rng: random.Random,
         *,
         adjacent_only: bool = False,
+        target_word: str = TARGET_WORD,
+        duration_multiplier: float = 1.0,
     ) -> RitualSession:
-        letters = list(reversed(TARGET_WORD))
+        letters = list(reversed(target_word))
         swaps = max(SCRAMBLE_MIN_SWAPS, warlock.scramble_swaps)
         for _ in range(SCRAMBLE_MAX_ATTEMPTS):
-            candidate = _scramble_word(TARGET_WORD, swaps, rng)
-            distance = sum(a != b for a, b in zip(candidate, TARGET_WORD))
+            candidate = _scramble_word(target_word, swaps, rng)
+            distance = sum(a != b for a, b in zip(candidate, target_word))
             if not _has_adjacent_duplicate(candidate) and distance >= SCRAMBLE_MIN_DISTANCE:
                 letters = candidate
                 break
 
+        duration = warlock.ritual_duration * duration_multiplier
         return cls(
             warlock=warlock,
             slots=letters,
             cursor_index=0,
             selected_index=None,
-            time_remaining=warlock.ritual_duration,
-            max_time=warlock.ritual_duration,
+            time_remaining=duration,
+            max_time=duration,
             outcome="ACTIVE",
             adjacent_only=adjacent_only,
+            target_word=target_word,
         )
 
     def _pair_clamped_index(self) -> int:
@@ -102,7 +107,7 @@ class RitualSession:
             self.cursor_index = (self.cursor_index + delta) % n
 
     def _resolve_after_swap(self) -> str:
-        if "".join(self.slots) == TARGET_WORD:
+        if "".join(self.slots) == self.target_word:
             self.outcome = "WON"
             self.warlock.defeated = True
             return "WON"
@@ -143,7 +148,7 @@ class RitualSession:
         if self.outcome != "ACTIVE":
             return self.outcome
         self.time_remaining = max(0.0, self.time_remaining - max(0.0, dt))
-        if "".join(self.slots) == TARGET_WORD:
+        if "".join(self.slots) == self.target_word:
             self.outcome = "WON"
             self.warlock.defeated = True
         elif self.time_remaining <= 0.0:

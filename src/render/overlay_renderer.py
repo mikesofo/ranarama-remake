@@ -13,7 +13,7 @@ from src.render.sprite_factory import (
 )
 from src.systems.combat_sim import PlayerSimState
 from src.systems.glyph_system import can_craft_spell
-from src.systems.ritual_combat import TARGET_WORD, RitualSession
+from src.systems.ritual_combat import RitualSession
 
 CATEGORIES: tuple[SpellCategory, ...] = ("power", "offensive", "defensive", "effect")
 
@@ -76,11 +76,11 @@ class OverlayRenderer:
             plinth = sprites.build_plinth(120, 22)
             surface.blit(plinth, plinth.get_rect(midbottom=(px, 246)))
 
-        total = max(1, len(TARGET_WORD))
+        total = max(1, len(session.target_word))
         matched = sum(
             1
             for i, ch in enumerate(session.slots)
-            if i < len(TARGET_WORD) and ch == TARGET_WORD[i]
+            if i < len(session.target_word) and ch == session.target_word[i]
         )
         progress = matched / total
         time_ratio = max(0.0, min(1.0, session.time_remaining / max(0.1, session.max_time)))
@@ -135,7 +135,7 @@ class OverlayRenderer:
 
         rects = self._ritual_stone_rects(session)
         for idx, ch in enumerate(session.slots):
-            locked = idx < len(TARGET_WORD) and ch == TARGET_WORD[idx]
+            locked = idx < len(session.target_word) and ch == session.target_word[idx]
             if session.adjacent_only:
                 stone = sprites.build_runestone(ch, locked, False, False, frame)
             else:

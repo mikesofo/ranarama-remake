@@ -1,0 +1,95 @@
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+DEFAULT_SCORES_PATH = Path("high_scores.json")
+MAX_HIGH_SCORES = 10
+VALID_OUTCOMES = ("VICTORY", "DEFEAT")
+
+
+@dataclass(slots=True)
+class HighScoreEntry:
+    score: int
+    difficulty: str
+    outcome: str
+    rooms: int
+    depth: int
+    clear_time: float
+    date: str
+
+
+def _sort_key(entry: HighScoreEntry) -> tuple[int, str]:
+    return (entry.score, entry.date)
+
+
+def _entry_from_payload(payload: object) -> HighScoreEntry | None:
+    if not isinstance(payload, dict):
+        return None
+    try:
+        score = int(payload["score"])
+        rooms = int(payload["rooms"])
+        depth = int(payload["depth"])
+        clear_time = float(payload["clear_time"])
+        difficulty = str(payload["difficulty"])
+        outcome = str(payload["outcome"])
+        date = str(payload["date"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if outcome not in VALID_OUTCOMES:
+        return None
+    return HighScoreEntry(
+        score=score,
+        difficulty=difficulty,
+        outcome=outcome,
+        rooms=rooms,
+        depth=depth,
+        clear_time=clear_time,
+        date=date,
+    )
+
+
+def load_high_scores(path: Path) -> list[HighScoreEntry]:
+    try:
+        payload: Any = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    if not isinstance(payload, list):
+        return []
+    entries = [entry for item in payload if (entry := _entry_from_payload(item)) is not None]
+    entries.sort(key=_sort_key, reverse=True)
+    return entries
+
+
+def save_high_scores(path: Path, scores: list[HighScoreEntry]) -> None:
+    payload = [
+        {
+            "score": entry.score,
+            "difficulty": entry.difficulty,
+            "outcome": entry.outcome,
+            "rooms": entry.rooms,
+            "depth": entry.depth,
+            "clear_time": entry.clear_time,
+            "date": entry.date,
+        }
+        for entry in scores[:MAX_HIGH_SCORES]
+    ]
+    path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+
+def record_high_score(
+    path: Path, entry: HighScoreEntry
+) -> tuple[list[HighScoreEntry], int | None]:
+    scores = load_high_scores(path)
+    scores.append(entry)
+    scores.sort(key=_sort_key, reverse=True)
+    trimmed = scores[:MAX_HIGH_SCORES]
+    inserted: int | None = None
+    for idx, candidate in enumerate(trimmed):
+        if candidate is entry:
+            inserted = idx
+            break
+    save_high_scores(path, trimmed)
+    return trimmed, inserted
