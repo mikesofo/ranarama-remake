@@ -4,6 +4,7 @@ import pygame
 
 from src.core.dungeon_gen import DungeonLevel
 from src.core.energy_system import EnergyLoadoutState
+from src.core.practice import PRACTICE_BANNER
 from src.render.sprite_factory import SpriteFactory
 from src.systems.combat_sim import PlayerSimState
 
@@ -28,10 +29,18 @@ class HudRenderer:
         *,
         difficulty_label: str | None = None,
         score_multiplier: float | None = None,
+        practice: bool = False,
     ) -> None:
         panel = pygame.Rect(HUD_X, 0, HUD_W, HUD_H)
         pygame.draw.rect(surface, (20, 22, 32), panel)
         pygame.draw.line(surface, (92, 100, 124), (HUD_X, 0), (HUD_X, HUD_H), 2)
+
+        if practice:
+            banner = self.font_sm.render(PRACTICE_BANNER, True, (248, 216, 64))
+            strip = pygame.Rect(0, 0, HUD_X, banner.get_height() + 6)
+            pygame.draw.rect(surface, (24, 18, 44), strip)
+            pygame.draw.rect(surface, (150, 120, 230), strip, 1)
+            surface.blit(banner, banner.get_rect(center=strip.center))
 
         x0 = HUD_X + 8
         self._text(surface, f"SCORE {player.score:06d}", x0, 8, (248, 248, 252))

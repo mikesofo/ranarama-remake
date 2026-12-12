@@ -11,13 +11,14 @@ dependencies = [
 [project.optional-dependencies]
 dev = [
     "pytest>=8.0.0",
+    "pytest-xdist>=3.0",
     "ruff>=0.6.0",
 ]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
-addopts = "-v"
+addopts = "-v -n 5"
 
 [tool.ruff]
 line-length = 100

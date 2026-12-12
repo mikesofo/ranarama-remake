@@ -4,6 +4,11 @@ import json
 from pathlib import Path
 from typing import Any
 
+from src.core.difficulty import (
+    DIFFICULTY_DEFAULT,
+    normalize_difficulty,
+    tier_for,
+)
 from src.core.dungeon_gen import DungeonLevel, generate_dungeon_level
 from src.core.energy_system import EnergyLoadoutState
 from src.systems.combat_sim import PlayerSimState
@@ -11,7 +16,8 @@ from src.systems.ritual_combat import normalize_ritual_mode
 
 DEFAULT_SAVE_PATH = Path("savegame_ranarama.json")
 
-SAVE_SCHEMA_VERSION = 2
+SAVE_SCHEMA_VERSION = 3
+_SUPPORTED_SCHEMA_VERSIONS = (2, SAVE_SCHEMA_VERSION)
 
 
 class SaveGameError(Exception):
@@ -25,6 +31,7 @@ def serialize_run_state(
     player: PlayerSimState,
     loadout: EnergyLoadoutState,
     ritual_mode: str = "normal",
+    difficulty: str = DIFFICULTY_DEFAULT,
 ) -> dict[str, Any]:
     """Serializes the complete active game run into a JSON-compatible dictionary."""
     levels_payload: dict[str, Any] = {}
@@ -46,6 +53,7 @@ def serialize_run_state(
         "master_seed": master_seed,
         "current_level_idx": current_level_idx,
         "ritual_mode": normalize_ritual_mode(ritual_mode),
+        "difficulty": normalize_difficulty(difficulty),
         "player": {
             "room_coord": list(player.room_coord),
             "x": player.x,
@@ -74,9 +82,19 @@ def save_game_to_file(
     player: PlayerSimState,
     loadout: EnergyLoadoutState,
     ritual_mode: str = "normal",
+    difficulty: str = DIFFICULTY_DEFAULT,
+    is_practice: bool = False,
 ) -> None:
+    if is_practice:
+        return
     payload = serialize_run_state(
-        master_seed, current_level_idx, levels, player, loadout, ritual_mode
+        master_seed,
+        current_level_idx,
+        levels,
+        player,
+        loadout,
+        ritual_mode,
+        difficulty,
     )
     path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
@@ -92,6 +110,7 @@ def restore_run_state(
     PlayerSimState,
     EnergyLoadoutState,
     str,
+    str,
 ]:
     """Rebuilds levels, player state, and spell loadout from a saved dictionary.
 
@@ -101,8 +120,10 @@ def restore_run_state(
     try:
         if not isinstance(payload, dict):
             raise SaveGameError("save data is not a JSON object")
-        if payload.get("schema_version") != SAVE_SCHEMA_VERSION:
+        if payload.get("schema_version") not in _SUPPORTED_SCHEMA_VERSIONS:
             raise SaveGameError("unsupported save schema version")
+
+        difficulty = normalize_difficulty(payload.get("difficulty"))
 
         required = ("master_seed", "current_level_idx", "levels", "player", "loadout")
         for key in required:
@@ -190,6 +211,7 @@ def restore_run_state(
             spells_db=spells_db,
             equipped=dict(ldata["equipped"]),
             unlocked=set(ldata["unlocked"]),
+            health_multiplier=tier_for(difficulty).health_multiplier,
         )
         loadout.max_energy = float(ldata["max_energy"])
         loadout.current_energy = float(ldata["current_energy"])
@@ -200,7 +222,15 @@ def restore_run_state(
     except (KeyError, IndexError, TypeError, ValueError, AttributeError) as exc:
         raise SaveGameError(f"invalid save data: {exc}") from exc
 
-    return master_seed, current_level_idx, levels, player, loadout, ritual_mode
+    return (
+        master_seed,
+        current_level_idx,
+        levels,
+        player,
+        loadout,
+        ritual_mode,
+        difficulty,
+    )
 
 
 def load_game_from_file(
@@ -213,6 +243,7 @@ def load_game_from_file(
     dict[int, DungeonLevel],
     PlayerSimState,
     EnergyLoadoutState,
+    str,
     str,
 ]:
     try:

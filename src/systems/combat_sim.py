@@ -21,6 +21,11 @@ from src.core.dungeon_gen import (
     RuneType,
     Warlock,
 )
+from src.core.practice import (
+    PRACTICE_MAX_MINIONS,
+    PRACTICE_SPAWN_INTERVAL_MAX,
+    PRACTICE_SPAWN_INTERVAL_MIN,
+)
 
 PLAYER_RADIUS = 10.0
 MINION_RADIUS = 8.0
@@ -28,6 +33,37 @@ NEST_RADIUS = 12.0
 PICKUP_RADIUS = 12.0
 RUNE_RADIUS = 6.0
 DOOR_SPAN = 64.0  # widened from 44.0 to cover the 64px corridor opening
+INFINITE_CRYSTAL_COOLDOWN = 3.0
+
+CRYSTAL_PULL_RADIUS = 48.0
+CRYSTAL_PULL_SPEED = 70.0
+WARLOCK_RETREAT_SPEED = 90.0
+RUNE_BLINK_FAST_TTL = 3.0
+RUNE_BLINK_FAST_TICKS = 6
+RUNE_BLINK_SLOW_TICKS = 24
+SECRET_DOOR_SHIMMER_RADIUS = 90.0
+SECRET_DOOR_SHIMMER_MAX_ALPHA = 120
+
+
+def warlock_retreats(warlock: Warlock, player_tier: int) -> bool:
+    """True only for a Wizard facing a strictly higher player spell tier."""
+    return warlock.kind == "WIZARD" and player_tier > warlock.tier
+
+
+def rune_blink_hidden(ttl: float, ticks: int) -> bool:
+    """Blink cadence for a dropped rune: faster in the final seconds of its ttl."""
+    period = RUNE_BLINK_FAST_TICKS if ttl <= RUNE_BLINK_FAST_TTL else RUNE_BLINK_SLOW_TICKS
+    return (ticks // period) % 2 == 1
+
+
+def secret_door_shimmer_alpha(distance: float, ticks: int) -> int:
+    """Overlay alpha for a hidden secret door; 0 at/over radius, rising as Mervyn nears."""
+    if distance >= SECRET_DOOR_SHIMMER_RADIUS:
+        return 0
+    closeness = 1.0 - max(0.0, distance) / SECRET_DOOR_SHIMMER_RADIUS
+    base = int(SECRET_DOOR_SHIMMER_MAX_ALPHA * closeness)
+    shimmer = ((ticks // 6) % 3) * 6
+    return min(255, base + shimmer)
 
 
 def resolve_circle_aabb(
@@ -239,6 +275,7 @@ def step_room_simulation(
     weapon_stats: dict[str, float | int | bool],
     rng: random.Random,
     dt: float,
+    practice: bool = False,
 ) -> SimEvents:
     """Advances one deterministic simulation tick in the active room."""
     events = SimEvents()
@@ -338,7 +375,29 @@ def step_room_simulation(
         if not gen.alive:
             continue
         gen.spawn_timer -= dt
-        if gen.spawn_timer <= 0.0 and len(room.minions) < 12:
+        if practice:
+            if gen.spawn_timer <= 0.0:
+                gen.spawn_timer = rng.uniform(
+                    PRACTICE_SPAWN_INTERVAL_MIN, PRACTICE_SPAWN_INTERVAL_MAX
+                )
+                if len(room.minions) < PRACTICE_MAX_MINIONS:
+                    spd = 28.0
+                    angle = rng.uniform(0.0, math.tau)
+                    room.minions.append(
+                        Minion(
+                            minion_id=next_id,
+                            archetype=gen.spawn_archetype,
+                            x=gen.x,
+                            y=gen.y,
+                            vx=math.cos(angle) * spd,
+                            vy=math.sin(angle) * spd,
+                            hp=8.0,
+                            damage=4.0,
+                            speed=spd,
+                        )
+                    )
+                    next_id += 1
+        elif gen.spawn_timer <= 0.0 and len(room.minions) < 12:
             gen.spawn_timer = gen.spawn_interval
             angle = rng.uniform(0.0, math.tau)
             spd = 52.0 + level.level_index * 6.0
@@ -384,10 +443,23 @@ def step_room_simulation(
     room.minions[:] = [m for m in room.minions if m.alive]
 
     for crystal in room.crystals:
-        if not crystal.collected and _dist_sq(player.x, player.y, crystal.x, crystal.y) <= (PLAYER_RADIUS + PICKUP_RADIUS) ** 2:
-            crystal.collected = True
-            events.energy_gained += crystal.energy_value
-            player.score += 50
+        if crystal.infinite:
+            crystal.cooldown = max(0.0, crystal.cooldown - dt)
+        if crystal.collected:
+            continue
+        _pull_crystal_toward_player(crystal, player, walls, dt)
+        if _dist_sq(player.x, player.y, crystal.x, crystal.y) <= (
+            PLAYER_RADIUS + PICKUP_RADIUS
+        ) ** 2:
+            if crystal.infinite:
+                if crystal.cooldown > 0.0:
+                    continue
+                crystal.cooldown = INFINITE_CRYSTAL_COOLDOWN
+                events.energy_gained += crystal.energy_value
+            else:
+                crystal.collected = True
+                events.energy_gained += crystal.energy_value
+                player.score += 50
 
     for drop in room.active_runes:
         if drop.collected:
@@ -424,9 +496,49 @@ def step_room_simulation(
         and not room.warlock.defeated
         and _dist_sq(player.x, player.y, room.warlock.x, room.warlock.y) <= (PLAYER_RADIUS + 14.0) ** 2
     ):
-        events.triggered_warlock = room.warlock
+        player_tier = int(weapon_stats.get("tier", 1))
+        if warlock_retreats(room.warlock, player_tier):
+            _retreat_warlock(room.warlock, player, walls, dt)
+        else:
+            events.triggered_warlock = room.warlock
 
     return events
+
+
+def _pull_crystal_toward_player(crystal, player, walls, dt: float) -> None:
+    dx = player.x - crystal.x
+    dy = player.y - crystal.y
+    dist = math.hypot(dx, dy)
+    if dist <= 0.0 or dist > CRYSTAL_PULL_RADIUS:
+        return
+    step = min(dist, CRYSTAL_PULL_SPEED * dt)
+    nx = crystal.x + (dx / dist) * step
+    ny = crystal.y + (dy / dist) * step
+    if not _point_in_any_rect(nx, ny, walls):
+        crystal.x, crystal.y = nx, ny
+    elif not _point_in_any_rect(nx, crystal.y, walls):
+        crystal.x = nx
+    elif not _point_in_any_rect(crystal.x, ny, walls):
+        crystal.y = ny
+
+
+def _retreat_warlock(warlock, player, walls, dt: float) -> None:
+    dx = warlock.x - player.x
+    dy = warlock.y - player.y
+    dist = math.hypot(dx, dy)
+    if dist <= 0.0:
+        dx, dy, dist = 1.0, 0.0, 1.0
+    step = WARLOCK_RETREAT_SPEED * dt
+    warlock.x, warlock.y = move_circle_with_slide(
+        warlock.x,
+        warlock.y,
+        (dx / dist) * step,
+        (dy / dist) * step,
+        14.0,
+        walls,
+    )
+    warlock.x = max(0.0, min(PLAYFIELD_W, warlock.x))
+    warlock.y = max(0.0, min(PLAYFIELD_H, warlock.y))
 
 
 def _spawn_weapon_projectiles(

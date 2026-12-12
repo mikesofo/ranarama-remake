@@ -4,11 +4,18 @@ import math
 import random
 import threading
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 
 import pygame
 
 from src.core.data_loader import load_levels, load_spells
+from src.core.difficulty import (
+    DIFFICULTIES,
+    RITUAL_WORD_PRESETS,
+    RitualWordEditor,
+    tier_for,
+)
 from src.core.dungeon_gen import (
     DOOR_OPEN_CELLS,
     GRID_H,
@@ -22,13 +29,30 @@ from src.core.dungeon_gen import (
     generate_dungeon_level,
 )
 from src.core.energy_system import EnergyLoadoutState
+from src.core.grimoire import GRIMOIRE_SECTIONS
+from src.core.practice import PRACTICE_SPAWN_INTERVAL_MIN, practice_runes
 from src.core.save_system import (
     DEFAULT_SAVE_PATH,
     SaveGameError,
     load_game_from_file,
     save_game_to_file,
 )
+from src.core.scoreboard import (
+    DEFAULT_SCORES_PATH,
+    HighScoreEntry,
+    load_high_scores,
+    record_high_score,
+    reset_high_scores,
+)
+from src.core.settings import (
+    DEFAULT_SETTINGS_PATH,
+    DISPLAY_MODES,
+    TRACK_PREVIEWS,
+    load_settings,
+    save_settings,
+)
 from src.render.hud_renderer import HudRenderer
+from src.render.menu_renderer import MenuRenderer
 from src.render.overlay_renderer import CATEGORIES, OverlayRenderer
 from src.render.sound_fx import (
     DEFAULT_CACHE_DIR,
@@ -45,12 +69,24 @@ from src.render.sprite_factory import (
     SpriteFactory,
     lowest_opaque_row,
 )
-from src.systems.combat_sim import PlayerSimState, Projectile, step_room_simulation
+from src.systems.combat_sim import (
+    PlayerSimState,
+    Projectile,
+    rune_blink_hidden,
+    secret_door_shimmer_alpha,
+    step_room_simulation,
+)
 from src.systems.glyph_system import (
     activate_floor_glyph,
     cast_active_effect_spell,
     craft_or_equip_spell,
     find_nearby_glyph,
+)
+from src.systems.practice_room import (
+    cycle_practice_spell,
+    practice_spell_wheel,
+    reset_practice_run,
+    setup_practice_room,
 )
 from src.systems.ritual_combat import (
     RITUAL_MODE_EASY,
@@ -103,12 +139,16 @@ class _Popup:
 class GameApp:
     MAX_FRAME_DT: float = 0.05
 
+    _RUN_TIME_MODES = frozenset({"EXPLORE", "RITUAL", "SORCERY", "SEEING", "TRAVEL"})
+
     def __init__(
         self,
         master_seed: int = 1987,
         headless: bool = False,
         start_on_title: bool | None = None,
         save_path: Path = DEFAULT_SAVE_PATH,
+        settings_path: Path = DEFAULT_SETTINGS_PATH,
+        scores_path: Path = DEFAULT_SCORES_PATH,
         preload_audio: bool | None = None,
         audio_sample_rate: int = SAMPLE_RATE,
         audio_cache_dir: Path | None = DEFAULT_CACHE_DIR,
@@ -118,6 +158,7 @@ class GameApp:
 
         preload_audio = (not headless) if preload_audio is None else bool(preload_audio)
         self._preload_thread: threading.Thread | None = None
+        self.headless = bool(headless)
 
         flags = 0 if headless else (pygame.SCALED | pygame.RESIZABLE)
         self.screen = pygame.display.set_mode((LOGICAL_W, LOGICAL_H), flags)
@@ -126,18 +167,28 @@ class GameApp:
 
         self.clock = pygame.time.Clock()
         self.save_path = save_path
+        self.settings_path = settings_path
+        self.scores_path = scores_path
         self.spells_db = load_spells()
         self.level_configs = load_levels()
 
+        self.settings = load_settings(settings_path)
+        self._track_preview_override: str | None = None
+        self._apply_display_mode()
+
         self.sprites = SpriteFactory(scale=2)
         self.sound = SoundFX(
-            muted=headless,
+            muted=bool(headless or self.settings.muted),
             defer_missing_tracks=preload_audio,
             track_sample_rate=int(audio_sample_rate),
         )
         self.sound.init()
+        self.sound.set_style(self.settings.music_style)
+        self.sound.set_music_volume(self.settings.music_volume)
+        self.sound.set_sfx_volume(self.settings.sfx_volume)
         self.hud = HudRenderer(SpriteFactory(scale=1))
         self.overlays = OverlayRenderer()
+        self.menu = MenuRenderer()
 
         self.font_sm = pygame.font.SysFont("monospace", 11, bold=True)
         self.font_md = pygame.font.SysFont("monospace", 15, bold=True)
@@ -147,6 +198,27 @@ class GameApp:
         self.status_banner = ""
         self.status_timer = 0.0
         self.ritual_mode: str = RITUAL_MODE_NORMAL
+        self.difficulty: str = self.settings.difficulty
+        self.ritual_word: str = self.settings.ritual_word
+        self.screen_flash: bool = self.settings.screen_flash
+        self.title_sel = 0
+        self.pause_sel = 0
+        self._pause_return_mode = "EXPLORE"
+        self._continue_available = False
+        self.option_sel = 0
+        self._options_return_mode = "TITLE"
+        self.reset_scores_confirm = False
+        self._scoreboard_return_mode = "TITLE"
+        self.grimoire_section_idx = 0
+        self.grimoire_entry_sel = 0
+        self._grimoire_return_mode = "TITLE"
+        self.word_editor: RitualWordEditor | None = None
+        self.last_score_index: int | None = None
+        self.last_score_entry: HighScoreEntry | None = None
+        self.run_time = 0.0
+        self._run_recorded = False
+        self.is_practice = False
+        self.practice_spell_idx = 0
 
         self._init_new_run(master_seed)
         show_title = (not headless) if start_on_title is None else start_on_title
@@ -154,6 +226,7 @@ class GameApp:
         self.ticks = 0
         self.last_dt = 0.0
         self.running = True
+        self._continue_available = self._has_valid_save()
         self._sync_audio_track()
         if preload_audio:
             self._preload_thread = threading.Thread(
@@ -186,9 +259,413 @@ class GameApp:
             track = "title"
         elif self.mode == "RITUAL":
             track = "ritual"
+        elif self.mode == "PAUSE":
+            track = "ritual" if self._pause_return_mode == "RITUAL" else "dungeon"
+        elif self.mode == "OPTIONS":
+            if self._track_preview_override is not None:
+                track = self._track_preview_override
+            elif self._options_return_mode == "TITLE":
+                track = "title"
+            else:
+                track = "ritual" if self._pause_return_mode == "RITUAL" else "dungeon"
+        elif self.mode == "SCOREBOARD":
+            track = "title" if self._scoreboard_return_mode == "TITLE" else "dungeon"
+        elif self.mode == "GRIMOIRE":
+            if self._grimoire_return_mode == "TITLE":
+                track = "title"
+            else:
+                track = "ritual" if self._pause_return_mode == "RITUAL" else "dungeon"
         else:
             track = "dungeon"
         self.sound.play_track(track)
+
+    def _has_valid_save(self) -> bool:
+        """Validate the save slot without mutating any run state."""
+        try:
+            load_game_from_file(self.save_path, self.spells_db, self.level_configs)
+        except SaveGameError:
+            return False
+        return True
+
+    def _title_items(self) -> list[tuple[str, str]]:
+        return self.menu.title_items(
+            can_continue=self._continue_available, is_practice=True, grimoire=True
+        )
+
+    def _pause_items(self) -> list[tuple[str, str]]:
+        return self.menu.pause_items(is_practice=self.is_practice, grimoire=True)
+
+    def request_exit(self) -> None:
+        """Shut the shell down cleanly; never calls ``sys.exit``."""
+        self.running = False
+        self.sound.stop_track()
+        if pygame.mixer.get_init() is not None:
+            try:
+                pygame.mixer.stop()
+            except pygame.error:
+                pass
+
+    def _open_pause(self) -> None:
+        if self.mode not in ("EXPLORE", "RITUAL"):
+            return
+        self._pause_return_mode = self.mode
+        self.pause_sel = 0
+        self.mode = "PAUSE"
+        self._sync_audio_track()
+
+    def _close_pause(self) -> None:
+        self.mode = self._pause_return_mode
+        self._sync_audio_track()
+
+    def _enter_title(self) -> None:
+        self._reset_transient_state()
+        self.mode = "TITLE"
+        self.title_sel = 0
+        self._continue_available = self._has_valid_save()
+        self._sync_audio_track()
+
+    def _start_new_game(self) -> None:
+        chosen_seed = int(self.seed_input) if self.seed_input.isdigit() else 1987
+        self._init_new_run(chosen_seed)
+        self.sound.play_sfx("glyph_activate")
+        self.mode = "EXPLORE"
+        self._sync_audio_track()
+
+    def _start_practice(self) -> None:
+        chosen_seed = int(self.seed_input) if self.seed_input.isdigit() else 1987
+        self._init_new_run(chosen_seed)
+        self.is_practice = True
+        self.current_level_idx = 0
+        self.player.runes = practice_runes()
+        setup_practice_room(self.current_level, self.current_level.spawn_coord)
+        for room in self.current_level.rooms.values():
+            for gen in room.generators:
+                gen.spawn_timer = PRACTICE_SPAWN_INTERVAL_MIN
+        self.practice_spell_idx = 0
+        self.sound.play_sfx("glyph_activate")
+        self.mode = "EXPLORE"
+        self._sync_audio_track()
+
+    def _save_run(self) -> None:
+        save_game_to_file(
+            self.save_path,
+            self.master_seed,
+            self.current_level_idx,
+            self.levels,
+            self.player,
+            self.loadout,
+            self.ritual_mode,
+            self.difficulty,
+            is_practice=self.is_practice,
+        )
+        self.sound.play_sfx("pickup_item")
+        self._set_banner("QUEST SAVED TO GRIMOIRE")
+        self._continue_available = True
+
+    def _activate_title_action(self, action: str) -> None:
+        if action == "new_game":
+            self._start_new_game()
+        elif action == "continue":
+            if not self._has_valid_save():
+                self._continue_available = False
+                self._set_banner("NO SAVED QUEST TO CONTINUE")
+                return
+            self._load_saved_run()
+        elif action == "practice":
+            self._start_practice()
+        elif action == "options":
+            self._open_options("TITLE")
+        elif action == "scoreboard":
+            self._open_scoreboard("TITLE")
+        elif action == "grimoire":
+            self._open_grimoire("TITLE")
+        elif action == "exit":
+            self.request_exit()
+
+    def _activate_pause_action(self, action: str) -> None:
+        if action == "resume":
+            self._close_pause()
+        elif action == "options":
+            self._open_options("PAUSE")
+        elif action == "save_run":
+            if self.is_practice:
+                return
+            self._save_run()
+        elif action == "title_screen":
+            self._enter_title()
+        elif action == "grimoire":
+            self._open_grimoire("PAUSE")
+        elif action == "exit":
+            self.request_exit()
+
+    def _open_options(self, return_mode: str) -> None:
+        self._options_return_mode = return_mode
+        self.option_sel = 0
+        self.word_editor = None
+        self.reset_scores_confirm = False
+        self._track_preview_override = None
+        self.mode = "OPTIONS"
+        self._sync_audio_track()
+
+    def _close_options(self) -> None:
+        self.word_editor = None
+        self.reset_scores_confirm = False
+        self._track_preview_override = None
+        self.mode = self._options_return_mode
+        self._sync_audio_track()
+
+    def _open_scoreboard(self, return_mode: str) -> None:
+        self._scoreboard_return_mode = return_mode
+        self.reset_scores_confirm = False
+        self.mode = "SCOREBOARD"
+        self._sync_audio_track()
+
+    def _close_scoreboard(self) -> None:
+        self.reset_scores_confirm = False
+        self.mode = self._scoreboard_return_mode
+        self._sync_audio_track()
+
+    def _open_grimoire(self, return_mode: str) -> None:
+        self._grimoire_return_mode = return_mode
+        self.grimoire_section_idx = 0
+        self.grimoire_entry_sel = 0
+        self.mode = "GRIMOIRE"
+        self._sync_audio_track()
+
+    def _close_grimoire(self) -> None:
+        self.mode = self._grimoire_return_mode
+        self._sync_audio_track()
+
+    def _cycle_grimoire_section(self, delta: int) -> None:
+        self.grimoire_section_idx = (
+            self.grimoire_section_idx + delta
+        ) % len(GRIMOIRE_SECTIONS)
+        self.grimoire_entry_sel = 0
+
+    def _move_grimoire_entry(self, delta: int) -> None:
+        entries = GRIMOIRE_SECTIONS[self.grimoire_section_idx].entries
+        self.grimoire_entry_sel = (self.grimoire_entry_sel + delta) % len(entries)
+
+    def _handle_grimoire_key(self, event: pygame.event.Event) -> None:
+        key = event.key
+        if key in (pygame.K_ESCAPE, pygame.K_BACKSPACE):
+            self._close_grimoire()
+        elif key == pygame.K_UP:
+            self._move_grimoire_entry(-1)
+        elif key == pygame.K_DOWN:
+            self._move_grimoire_entry(1)
+        elif key == pygame.K_LEFT:
+            self._cycle_grimoire_section(-1)
+        elif key == pygame.K_RIGHT:
+            self._cycle_grimoire_section(1)
+        elif key == pygame.K_TAB:
+            delta = -1 if getattr(event, "mod", 0) & pygame.KMOD_SHIFT else 1
+            self._cycle_grimoire_section(delta)
+
+    def _draw_grimoire(self) -> dict[str, pygame.Rect]:
+        return self.menu.draw_grimoire(
+            self.screen,
+            GRIMOIRE_SECTIONS,
+            self.grimoire_section_idx,
+            self.grimoire_entry_sel,
+        )
+
+    def _options_rows(self):
+        return self.menu.options_items(
+            self.settings, reset_confirm=self.reset_scores_confirm
+        )
+
+    def _persist_settings(self) -> None:
+        save_settings(self.settings_path, self.settings)
+
+    def _apply_display_mode(self) -> None:
+        """Apply the display size; never touch a real window when headless."""
+        if self.headless:
+            return
+        mode = self.settings.display_mode
+        if mode == "2X":
+            size = (LOGICAL_W * 2, LOGICAL_H * 2)
+            flags = pygame.SCALED | pygame.RESIZABLE
+        elif mode == "FULLSCREEN":
+            size = (LOGICAL_W, LOGICAL_H)
+            flags = pygame.FULLSCREEN
+        else:
+            size = (LOGICAL_W, LOGICAL_H)
+            flags = pygame.SCALED | pygame.RESIZABLE
+        self.screen = pygame.display.set_mode(size, flags)
+
+    def _cycle_display_mode(self, delta: int = 1) -> None:
+        try:
+            idx = DISPLAY_MODES.index(self.settings.display_mode)
+        except ValueError:
+            idx = 0
+        self.settings.display_mode = DISPLAY_MODES[(idx + delta) % len(DISPLAY_MODES)]
+        self._apply_display_mode()
+        self._persist_settings()
+
+    def _preview_track(self, name: str) -> None:
+        self._track_preview_override = name
+        self.sound.play_track(name)
+
+    def _cycle_track_preview(self, delta: int) -> None:
+        try:
+            idx = TRACK_PREVIEWS.index(self.settings.track_preview)
+        except ValueError:
+            idx = 0
+        self.settings.track_preview = TRACK_PREVIEWS[(idx + delta) % len(TRACK_PREVIEWS)]
+        self._preview_track(self.settings.track_preview.lower())
+        self._persist_settings()
+
+    def _confirm_reset_scores(self) -> None:
+        reset_high_scores(self.scores_path)
+        self.reset_scores_confirm = False
+        self.last_score_index = None
+        self.last_score_entry = None
+        self.sound.play_sfx("glyph_activate")
+        self._set_banner("HIGH SCORES CLEARED")
+
+    @staticmethod
+    def _step_volume(value: float, delta: int) -> float:
+        return max(0.0, min(1.0, round((float(value) + 0.1 * delta) * 10) / 10))
+
+    def _cycle_difficulty(self, delta: int) -> None:
+        keys = [tier.key for tier in DIFFICULTIES]
+        try:
+            idx = keys.index(self.settings.difficulty)
+        except ValueError:
+            idx = 0
+        self.settings.difficulty = keys[(idx + delta) % len(keys)]
+        self.difficulty = self.settings.difficulty
+        self._persist_settings()
+
+    def _cycle_ritual_word(self, delta: int) -> None:
+        current = self.settings.ritual_word
+        try:
+            idx = RITUAL_WORD_PRESETS.index(current)
+        except ValueError:
+            idx = 0
+        word = RITUAL_WORD_PRESETS[(idx + delta) % len(RITUAL_WORD_PRESETS)]
+        self.settings.ritual_word = word
+        self.ritual_word = word
+        self._persist_settings()
+
+    def _adjust_option(self, action: str, delta: int) -> None:
+        if action == "music_volume":
+            self.settings.music_volume = self._step_volume(self.settings.music_volume, delta)
+            self.sound.set_music_volume(self.settings.music_volume)
+        elif action == "sfx_volume":
+            self.settings.sfx_volume = self._step_volume(self.settings.sfx_volume, delta)
+            self.sound.set_sfx_volume(self.settings.sfx_volume)
+            self.sound.play_sfx("pickup_item")
+        elif action == "music_style":
+            styles = ["chiptune", "metal"]
+            try:
+                idx = styles.index(self.settings.music_style)
+            except ValueError:
+                idx = 0
+            self.settings.music_style = styles[(idx + delta) % len(styles)]
+            self.sound.set_style(self.settings.music_style)
+        elif action == "muted":
+            self.settings.muted = not self.settings.muted
+            self.sound.set_muted(self.settings.muted)
+        elif action == "difficulty":
+            self._cycle_difficulty(delta)
+        elif action == "ritual_word":
+            self._cycle_ritual_word(delta)
+        elif action == "screen_flash":
+            self.settings.screen_flash = not self.settings.screen_flash
+            self.screen_flash = self.settings.screen_flash
+        elif action == "track_preview":
+            self._cycle_track_preview(delta)
+            return
+        elif action == "display_mode":
+            self._cycle_display_mode(delta)
+            return
+        elif action == "reset_scores":
+            self.reset_scores_confirm = True
+            return
+        elif action == "back":
+            self._close_options()
+            return
+        else:
+            return
+        self._persist_settings()
+
+    def _start_word_edit(self) -> None:
+        self.word_editor = RitualWordEditor(list(self.settings.ritual_word))
+
+    def _handle_word_edit_key(self, event: pygame.event.Event) -> None:
+        editor = self.word_editor
+        if editor is None:
+            return
+        key = event.key
+        if key == pygame.K_ESCAPE:
+            editor.cancel()
+            self.word_editor = None
+        elif key == pygame.K_RETURN:
+            word = editor.commit()
+            if word is None:
+                self._set_banner("WORD MUST BE 8 LETTERS A-Z")
+                return
+            self.settings.ritual_word = word
+            self.ritual_word = word
+            self._persist_settings()
+            self.sound.play_sfx("glyph_activate")
+            self.word_editor = None
+        elif key == pygame.K_BACKSPACE:
+            editor.backspace()
+        elif key in (pygame.K_LEFT, pygame.K_a):
+            editor.move(-1)
+        elif key in (pygame.K_RIGHT, pygame.K_d):
+            editor.move(1)
+        else:
+            ch = event.unicode.upper() if event.unicode else ""
+            if ch:
+                editor.type_char(ch)
+
+    def _handle_options_key(self, event: pygame.event.Event) -> None:
+        if self.word_editor is not None:
+            self._handle_word_edit_key(event)
+            return
+        key = event.key
+        if self.reset_scores_confirm:
+            if key in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_y):
+                self._confirm_reset_scores()
+            elif key in (pygame.K_ESCAPE, pygame.K_n):
+                self.reset_scores_confirm = False
+            return
+        rows = self._options_rows()
+        if key == pygame.K_ESCAPE:
+            self._close_options()
+        elif key == pygame.K_UP:
+            self.option_sel = (self.option_sel - 1) % len(rows)
+        elif key == pygame.K_DOWN:
+            self.option_sel = (self.option_sel + 1) % len(rows)
+        elif key == pygame.K_LEFT:
+            self._adjust_option(rows[self.option_sel].action, -1)
+        elif key == pygame.K_RIGHT:
+            self._adjust_option(rows[self.option_sel].action, 1)
+        elif key in (pygame.K_RETURN, pygame.K_SPACE):
+            action = rows[self.option_sel].action
+            if action == "ritual_word":
+                self._start_word_edit()
+            elif action == "back":
+                self._close_options()
+            else:
+                self._adjust_option(action, 1)
+
+    def _handle_scoreboard_key(self, event: pygame.event.Event) -> None:
+        key = event.key
+        if self.reset_scores_confirm:
+            if key in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_y):
+                self._confirm_reset_scores()
+            elif key in (pygame.K_ESCAPE, pygame.K_n):
+                self.reset_scores_confirm = False
+            return
+        if key == pygame.K_r:
+            self.reset_scores_confirm = True
+        elif key in (pygame.K_ESCAPE, pygame.K_RETURN, pygame.K_BACKSPACE):
+            self._close_scoreboard()
 
     def _seed_rngs(self, master_seed: int) -> None:
         self.rng = random.Random(master_seed)
@@ -226,8 +703,17 @@ class GameApp:
             for cfg in self.level_configs
         }
         self.current_level_idx = 0
-        self.loadout = EnergyLoadoutState(spells_db=self.spells_db)
+        self.loadout = EnergyLoadoutState(
+            spells_db=self.spells_db,
+            health_multiplier=tier_for(self.difficulty).health_multiplier,
+        )
         self.player = PlayerSimState(room_coord=self.current_level.spawn_coord)
+        self.run_time = 0.0
+        self._run_recorded = False
+        self.last_score_index = None
+        self.last_score_entry = None
+        self.is_practice = False
+        self.practice_spell_idx = 0
         self._reset_transient_state()
 
     @property
@@ -353,14 +839,157 @@ class GameApp:
             if gid in live_gens and until > now
         }
         return hit_count
+
+    def _handle_title_key(self, event: pygame.event.Event) -> None:
+        key = event.key
+        items = self._title_items()
+        if key == pygame.K_UP:
+            self.title_sel = (self.title_sel - 1) % len(items)
+        elif key == pygame.K_DOWN:
+            self.title_sel = (self.title_sel + 1) % len(items)
+        elif key in (pygame.K_RETURN, pygame.K_SPACE):
+            self._activate_title_action(items[self.title_sel][1])
+        elif key == pygame.K_BACKSPACE:
+            self.seed_input = self.seed_input[:-1]
+        elif key == pygame.K_r:
+            self.seed_input = str(random.randint(1000, 999999))
+        elif key == pygame.K_m:
+            new_mode = (
+                RITUAL_MODE_EASY
+                if normalize_ritual_mode(self.ritual_mode) == RITUAL_MODE_NORMAL
+                else RITUAL_MODE_NORMAL
+            )
+            self.ritual_mode = new_mode
+            self.sound.play_sfx("glyph_activate")
+        elif key == pygame.K_F9:
+            self._load_saved_run()
+        elif event.unicode.isdigit() and len(self.seed_input) < 9:
+            self.seed_input += event.unicode
+
+    def _handle_pause_key(self, event: pygame.event.Event) -> None:
+        key = event.key
+        items = self._pause_items()
+        if key == pygame.K_ESCAPE:
+            self._close_pause()
+        elif key == pygame.K_UP:
+            self.pause_sel = (self.pause_sel - 1) % len(items)
+        elif key == pygame.K_DOWN:
+            self.pause_sel = (self.pause_sel + 1) % len(items)
+        elif key in (pygame.K_RETURN, pygame.K_SPACE):
+            self._activate_pause_action(items[self.pause_sel][1])
+
+    def _draw_options(self) -> dict[str, pygame.Rect]:
+        editing = self.word_editor is not None
+        slots = list(self.word_editor.slots) if self.word_editor is not None else []
+        cursor = self.word_editor.cursor if self.word_editor is not None else 0
+        return self.menu.draw_options(
+            self.screen,
+            self._options_rows(),
+            self.option_sel,
+            editing_word=editing,
+            word_slots=slots,
+            word_cursor=cursor,
+        )
+
+    def _draw_summary(self) -> dict[str, pygame.Rect]:
+        tier = tier_for(self.difficulty)
+        outcome = "VICTORY" if self.mode == "VICTORY" else "DEFEAT"
+        return self.menu.draw_summary(
+            self.screen,
+            outcome=outcome,
+            score=int(self.player.score),
+            multiplier=tier.score_multiplier,
+            difficulty_label=tier.label,
+            score_index=self.last_score_index,
+        )
+
+    def _handle_mouse(self, event: pygame.event.Event) -> None:
+        if getattr(event, "button", 0) != 1:
+            return
+        pos = getattr(event, "pos", (0, 0))
+        if self.mode == "TITLE":
+            items = self._title_items()
+            rects = self.menu.draw_title(
+                self.screen, items, self.title_sel, self.seed_input
+            )
+            for idx, (_label, action) in enumerate(items):
+                if rects[action].collidepoint(pos):
+                    self.title_sel = idx
+                    self._activate_title_action(action)
+                    return
+        elif self.mode == "PAUSE":
+            items = self._pause_items()
+            rects = self.menu.draw_pause(self.screen, items, self.pause_sel)
+            for idx, (_label, action) in enumerate(items):
+                if rects[action].collidepoint(pos):
+                    self.pause_sel = idx
+                    self._activate_pause_action(action)
+                    return
+        elif self.mode == "OPTIONS":
+            rects = self._draw_options()
+            for idx, row in enumerate(self._options_rows()):
+                if rects[row.action].collidepoint(pos):
+                    self.option_sel = idx
+                    if row.action == "ritual_word":
+                        self._start_word_edit()
+                    else:
+                        self._adjust_option(row.action, 1)
+                    return
+        elif self.mode == "SCOREBOARD":
+            rects = self.menu.draw_scoreboard(
+                self.screen,
+                load_high_scores(self.scores_path),
+                highlight=self.last_score_index,
+            )
+            if rects["back"].collidepoint(pos):
+                self._close_scoreboard()
+            elif (
+                self.menu.scoreboard_reset_rect is not None
+                and self.menu.scoreboard_reset_rect.collidepoint(pos)
+            ):
+                self.reset_scores_confirm = True
+            return
+        elif self.mode == "GRIMOIRE":
+            rects = self._draw_grimoire()
+            if rects["back"].collidepoint(pos):
+                self._close_grimoire()
+            return
+        elif self.mode in ("GAME_OVER", "VICTORY"):
+            rects = self._draw_summary()
+            if rects["scoreboard"].collidepoint(pos):
+                self._open_scoreboard(self.mode)
+            elif rects["title_screen"].collidepoint(pos):
+                self._enter_title()
+            elif rects["exit"].collidepoint(pos):
+                self.request_exit()
+
     def handle_event(self, event: pygame.event.Event) -> None:
         if event.type == pygame.QUIT:
-            self.running = False
+            self.request_exit()
+            return
+        if event.type == pygame.MOUSEBUTTONDOWN:
+            self._handle_mouse(event)
             return
         if event.type != pygame.KEYDOWN:
             return
 
         key = event.key
+
+        if key == pygame.K_F11:
+            self._cycle_display_mode()
+            return
+
+        if self.mode == "OPTIONS":
+            self._handle_options_key(event)
+            return
+
+        if self.mode == "SCOREBOARD":
+            self._handle_scoreboard_key(event)
+            return
+
+        if self.mode == "GRIMOIRE":
+            self._handle_grimoire_key(event)
+            return
 
         if key == pygame.K_t:
             self.sound.cycle_style()
@@ -371,35 +1000,22 @@ class GameApp:
             return
 
         if self.mode == "TITLE":
-            if key in (pygame.K_RETURN, pygame.K_SPACE):
-                chosen_seed = int(self.seed_input) if self.seed_input.isdigit() else 1987
-                self._init_new_run(chosen_seed)
-                self.sound.play_sfx("glyph_activate")
-                self.mode = "EXPLORE"
-            elif key == pygame.K_BACKSPACE:
-                self.seed_input = self.seed_input[:-1]
-            elif key == pygame.K_r:
-                self.seed_input = str(random.randint(1000, 999999))
-            elif key == pygame.K_m:
-                new_mode = (
-                    RITUAL_MODE_EASY
-                    if normalize_ritual_mode(self.ritual_mode) == RITUAL_MODE_NORMAL
-                    else RITUAL_MODE_NORMAL
-                )
-                self.ritual_mode = new_mode
-                self.sound.play_sfx("glyph_activate")
-            elif key == pygame.K_F9:
-                self._load_saved_run()
-            elif event.unicode.isdigit() and len(self.seed_input) < 9:
-                self.seed_input += event.unicode
+            self._handle_title_key(event)
+            return
+
+        if self.mode == "PAUSE":
+            self._handle_pause_key(event)
             return
 
         if self.mode in ("GAME_OVER", "VICTORY"):
             if key in (pygame.K_RETURN, pygame.K_SPACE):
-                self._reset_transient_state()
-                self.mode = "TITLE"
+                self._enter_title()
             elif key == pygame.K_ESCAPE:
-                self.running = False
+                self.request_exit()
+            return
+
+        if key == pygame.K_ESCAPE and self.mode in ("EXPLORE", "RITUAL"):
+            self._open_pause()
             return
 
         if self.mode == "RITUAL" and self.ritual is not None:
@@ -431,6 +1047,8 @@ class GameApp:
                     self.player,
                     self.loadout,
                     self.ritual_mode,
+                    self.difficulty,
+                    is_practice=self.is_practice,
                 )
                 self.sound.play_sfx("pickup_item")
                 self._set_banner("QUEST SAVED TO GRIMOIRE")
@@ -478,6 +1096,17 @@ class GameApp:
                 self.mode = "EXPLORE"
             return
 
+        if self.is_practice and key == pygame.K_TAB:
+            delta = -1 if getattr(event, "mod", 0) & pygame.KMOD_SHIFT else 1
+            self.practice_spell_idx = cycle_practice_spell(
+                self.loadout, self.spells_db, self.practice_spell_idx, delta
+            )
+            wheel = practice_spell_wheel(self.spells_db)
+            name = self.spells_db[wheel[self.practice_spell_idx]]["name"]
+            self.sound.play_sfx("glyph_activate")
+            self._set_banner(f"EQUIPPED {name.upper()}")
+            return
+
         if key in (pygame.K_e, pygame.K_RETURN):
             room = self.current_level.rooms[self.player.room_coord]
             glyph = find_nearby_glyph(room, self.player.x, self.player.y)
@@ -487,6 +1116,8 @@ class GameApp:
                     self.sound.play_sfx("glyph_activate")
                     self._spawn_burst(glyph.x, glyph.y, (248, 216, 64), count=14, speed=90.0)
                     self._spawn_popup(glyph.x, glyph.y - 16.0, "GLYPH", (248, 216, 64))
+                    if res.reset_practice:
+                        reset_practice_run(self.player, self.loadout)
                     if res.message:
                         self._set_banner(res.message.upper())
                     if res.open_overlay is not None:
@@ -506,12 +1137,18 @@ class GameApp:
                 self.player,
                 self.loadout,
                 self.ritual_mode,
+                self.difficulty,
             ) = load_game_from_file(self.save_path, self.spells_db, self.level_configs)
         except SaveGameError:
             self._set_banner("SAVED QUEST COULD NOT BE RESTORED")
             return False
+        self.is_practice = False
         self._reset_transient_state()
         self._seed_rngs(self.master_seed)
+        self.run_time = 0.0
+        self._run_recorded = False
+        self.last_score_index = None
+        self.last_score_entry = None
         self.facing = self._facing_name(self.player.facing_x, self.player.facing_y)
         self.mode = "EXPLORE"
         self.sound.play_sfx("glyph_activate")
@@ -528,13 +1165,17 @@ class GameApp:
         dt = self._clamp_dt(dt)
         self.last_dt = dt
         self._sync_audio_track()
+        if self.mode in self._RUN_TIME_MODES:
+            self.run_time += dt
+        if self.mode == "PAUSE":
+            return
         self.ticks += 1
         if self.status_timer > 0.0:
             self.status_timer = max(0.0, self.status_timer - dt)
         self._update_particles(dt)
         self._update_popups(dt)
 
-        if self.mode in ("TITLE", "GAME_OVER", "VICTORY"):
+        if self.mode in ("TITLE", "GAME_OVER", "VICTORY", "OPTIONS", "SCOREBOARD", "GRIMOIRE"):
             return
 
         if self.mode == "RITUAL" and self.ritual is not None:
@@ -570,6 +1211,7 @@ class GameApp:
             weapon_stats=weapon_stats,
             rng=self.rng,
             dt=dt,
+            practice=self.is_practice,
         )
 
         self.player_moving = (mx * mx + my * my) > 0.0
@@ -598,11 +1240,12 @@ class GameApp:
             )
         if events.energy_gained > 0.0:
             self.sound.play_sfx("pickup_item")
-            self.loadout.restore_energy(events.energy_gained)
+            heal = events.energy_gained * tier_for(self.difficulty).crystal_heal_multiplier
+            self.loadout.restore_energy(heal)
             self._spawn_burst(self.player.x, self.player.y, (72, 232, 232), count=12, speed=80.0)
             self._spawn_popup(
                 self.player.x, self.player.y - 18.0,
-                f"+{int(events.energy_gained)} ENERGY", (72, 232, 232),
+                f"+{int(heal)} ENERGY", (72, 232, 232),
             )
         if events.runes_collected:
             self.sound.play_sfx("pickup_item")
@@ -634,17 +1277,52 @@ class GameApp:
         self.loadout.tick_passive(dt)
         if self.loadout.game_over:
             self.sound.play_sfx("player_hurt")
+            self._record_run_score("DEFEAT")
             self.mode = "GAME_OVER"
             return
 
         if events.triggered_warlock is not None:
             self.projectiles.clear()
+            tier = tier_for(self.difficulty)
+            target_word = (
+                self.rng.choice(RITUAL_WORD_PRESETS)
+                if tier.random_ritual_word
+                else self.ritual_word
+            )
             self.ritual = RitualSession.start(
                 events.triggered_warlock,
                 self.rng,
                 adjacent_only=adjacent_only_for_mode(self.ritual_mode),
+                target_word=target_word,
+                duration_multiplier=tier.timer_multiplier,
             )
             self.mode = "RITUAL"
+
+    def _record_run_score(self, outcome: str) -> HighScoreEntry | None:
+        if self._run_recorded:
+            return self.last_score_entry
+        tier = tier_for(self.difficulty)
+        entry = HighScoreEntry(
+            score=round(self.player.score * tier.score_multiplier),
+            difficulty=self.difficulty,
+            outcome="VICTORY" if outcome == "VICTORY" else "DEFEAT",
+            rooms=sum(
+                1
+                for level in self.levels.values()
+                for room in level.rooms.values()
+                if room.explored
+            ),
+            depth=self.current_level_idx + 1,
+            clear_time=round(self.run_time, 2),
+            date=date.today().isoformat(),
+        )
+        _scores, index = record_high_score(
+            self.scores_path, entry, is_practice=self.is_practice
+        )
+        self._run_recorded = True
+        self.last_score_index = index
+        self.last_score_entry = entry
+        return entry
 
     def _resolve_ritual_win(self) -> None:
         if self.ritual is None:
@@ -658,6 +1336,7 @@ class GameApp:
 
         if self.total_remaining_warlocks == 0:
             self.player.score += 10000
+            self._record_run_score("VICTORY")
             self.mode = "VICTORY"
         else:
             self.mode = "EXPLORE"
@@ -671,7 +1350,11 @@ class GameApp:
         self.player.y = PLAYFIELD_H - 48.0
         self.ritual = None
         self.projectiles.clear()
-        self.mode = "GAME_OVER" if self.loadout.game_over else "EXPLORE"
+        if self.loadout.game_over:
+            self._record_run_score("DEFEAT")
+            self.mode = "GAME_OVER"
+        else:
+            self.mode = "EXPLORE"
 
     def _is_wall_cell(self, room, col: int, row: int) -> bool:
         if not (0 <= col < GRID_W and 0 <= row < GRID_H):
@@ -896,6 +1579,17 @@ class GameApp:
                     self.screen, bar, (rect.centerx, rect.y + 6), (rect.centerx, rect.bottom - 6), 2
                 )
 
+    def _draw_secret_door_shimmer(self, rect: pygame.Rect) -> None:
+        distance = math.hypot(
+            self.player.x - rect.centerx, self.player.y - rect.centery
+        )
+        alpha = secret_door_shimmer_alpha(distance, self.ticks)
+        if alpha <= 0:
+            return
+        overlay = pygame.Surface(rect.size, pygame.SRCALPHA)
+        overlay.fill((176, 214, 255, alpha))
+        self.screen.blit(overlay, rect.topleft)
+
     def _render_dungeon(self, room) -> None:
         level = self.current_level_idx
         self.screen.fill((42, 34, 28))
@@ -952,6 +1646,7 @@ class GameApp:
                 self._draw_door_arch(self._door_rect(direction), True)
             elif direction in room.secret_doors and not revealed:
                 self._draw_door_arch(self._door_rect(direction), False)
+                self._draw_secret_door_shimmer(self._door_rect(direction))
 
         wall_kinds = {
             "sconce",
@@ -1168,8 +1863,37 @@ class GameApp:
             pygame.display.flip()
             return
 
-        if self.mode == "VICTORY":
-            self._render_victory_screen()
+        if self.mode in ("GAME_OVER", "VICTORY"):
+            self._draw_summary()
+            pygame.display.flip()
+            return
+
+        if self.mode == "OPTIONS":
+            self._draw_options()
+            if self.status_timer > 0.0 and self.status_banner:
+                banner = self.font_sm.render(self.status_banner, True, (248, 216, 64))
+                self.screen.blit(banner, banner.get_rect(centerx=240, y=20))
+            pygame.display.flip()
+            return
+
+        if self.mode == "SCOREBOARD":
+            self.menu.draw_scoreboard(
+                self.screen,
+                load_high_scores(self.scores_path),
+                highlight=self.last_score_index,
+            )
+            if self.reset_scores_confirm:
+                prompt = self.font_sm.render(
+                    "RESET HIGH SCORES?  ENTER/Y = YES   ESC/N = NO",
+                    True,
+                    (248, 216, 64),
+                )
+                self.screen.blit(prompt, prompt.get_rect(centerx=LOGICAL_W // 2, y=300))
+            pygame.display.flip()
+            return
+
+        if self.mode == "GRIMOIRE":
+            self._draw_grimoire()
             pygame.display.flip()
             return
 
@@ -1184,14 +1908,30 @@ class GameApp:
             self.screen.blit(spr, spr.get_rect(center=(int(glyph.x), int(glyph.y))))
 
         for crystal in room.crystals:
-            if not crystal.collected:
+            if crystal.collected:
+                continue
+            if self.is_practice and getattr(crystal, "infinite", False):
+                spr = self.sprites.get_heal_pedestal_sprite((self.ticks // 6) % 4)
+            else:
                 spr = self.sprites.get_crystal_sprite()
-                self.screen.blit(spr, spr.get_rect(center=(int(crystal.x), int(crystal.y))))
+            self.screen.blit(spr, spr.get_rect(center=(int(crystal.x), int(crystal.y))))
 
         for drop in room.active_runes:
-            if not drop.collected:
-                spr = self.sprites.get_rune_sprite(drop.rune_type)
-                self.screen.blit(spr, spr.get_rect(center=(int(drop.x), int(drop.y))))
+            if drop.collected or rune_blink_hidden(drop.ttl, self.ticks):
+                continue
+            spr = self.sprites.get_rune_sprite(drop.rune_type)
+            self.screen.blit(spr, spr.get_rect(center=(int(drop.x), int(drop.y))))
+
+        if self.is_practice:
+            for circle_idx, gen in enumerate(room.generators):
+                if not gen.alive:
+                    continue
+                circle = self.sprites.build_summoning_circle(
+                    TILE, (self.ticks // 4 + circle_idx) % 12
+                )
+                self.screen.blit(
+                    circle, circle.get_rect(center=(int(gen.x), int(gen.y)))
+                )
 
         for gen_idx, gen in enumerate(room.generators):
             if gen.alive:
@@ -1322,7 +2062,16 @@ class GameApp:
         vignette = self.sprites.build_vignette(int(PLAYFIELD_W), int(PLAYFIELD_H))
         self.screen.blit(vignette, (0, 0))
 
-        self.hud.draw(self.screen, self.current_level, self.player, self.loadout, self.ticks)
+        self.hud.draw(
+            self.screen,
+            self.current_level,
+            self.player,
+            self.loadout,
+            self.ticks,
+            difficulty_label=self.difficulty,
+            score_multiplier=tier_for(self.difficulty).score_multiplier,
+            practice=self.is_practice,
+        )
 
         if self.mode == "RITUAL" and self.ritual is not None:
             self.overlays.draw_ritual(self.screen, self.ritual, self.sprites, self.ticks)
@@ -1339,11 +2088,9 @@ class GameApp:
             )
         elif self.mode == "TRAVEL":
             self.overlays.draw_travel(self.screen, self.current_level_idx, self.travel_sel_idx)
-        elif self.mode == "GAME_OVER":
-            msg = self.font_md.render("MORTAL POWER DEPLETED - GAME OVER", True, (232, 48, 64))
-            sub = self.font_sm.render("[ENTER] TITLE SCREEN   [ESC] QUIT", True, (220, 224, 235))
-            self.screen.blit(msg, msg.get_rect(center=(240, 170)))
-            self.screen.blit(sub, sub.get_rect(center=(240, 196)))
+        elif self.mode == "PAUSE":
+            items = self._pause_items()
+            self.menu.draw_pause(self.screen, items, self.pause_sel)
 
         if self.status_timer > 0.0 and self.status_banner:
             banner = self.font_sm.render(self.status_banner, True, (248, 216, 64))
@@ -1357,65 +2104,24 @@ class GameApp:
         return "[M] RITUAL MODE: NORMAL (PAIR SWAP)"
 
     def _render_title_screen(self) -> None:
-        self.screen.fill((16, 18, 28))
-        pygame.draw.rect(self.screen, (72, 232, 232), pygame.Rect(24, 20, LOGICAL_W - 48, LOGICAL_H - 40), 2)
-
-        title = self.font_xl.render("R A N A R A M A", True, (64, 216, 96))
-        subtitle = self.font_sm.render(
-            "GRAFTGOLD 1987 TRIBUTE - PYTHON / PYGAME-CE EDITION", True, (248, 216, 64)
+        items = self._title_items()
+        self.menu.draw_title(self.screen, items, self.title_sel, self.seed_input)
+        pygame.draw.rect(
+            self.screen,
+            (72, 232, 232),
+            pygame.Rect(24, 20, LOGICAL_W - 48, LOGICAL_H - 40),
+            2,
         )
-        self.screen.blit(title, title.get_rect(centerx=LOGICAL_W // 2, y=48))
-        self.screen.blit(subtitle, subtitle.get_rect(centerx=LOGICAL_W // 2, y=92))
-
-        anim_idx = (self.ticks // 18) % 2
-        frog = pygame.transform.scale(self.sprites.get_player_frames()[anim_idx], (48, 48))
-        warlock = pygame.transform.scale(self.sprites.get_warlock_frames(1)[anim_idx], (48, 48))
-        self.screen.blit(frog, frog.get_rect(center=(LOGICAL_W // 2 - 64, 152)))
-        self.screen.blit(warlock, warlock.get_rect(center=(LOGICAL_W // 2 + 64, 152)))
-
-        seed_box = pygame.Rect(LOGICAL_W // 2 - 120, 198, 240, 28)
-        pygame.draw.rect(self.screen, (32, 36, 52), seed_box)
-        pygame.draw.rect(self.screen, (248, 216, 64), seed_box, 1)
-        seed_lbl = self.font_md.render(f"DUNGEON SEED: {self.seed_input}_", True, (240, 244, 252))
-        self.screen.blit(seed_lbl, seed_lbl.get_rect(center=seed_box.center))
 
         style_label = "EPIC METAL" if self.sound.style == "metal" else "CHIPTUNE"
         sound_label = "OFF" if self.sound.muted else "ON"
         lines = [
-            "[0-9] EDIT SEED   [R] RANDOMIZE SEED",
-            self._ritual_mode_line(),
-            "[ENTER] BEGIN QUEST",
-            "[WASD/ARROWS] MOVE  [SPACE] FIRE  [X] EFFECT  [E] GLYPH",
             f"[T] MUSIC STYLE: {style_label}",
             f"[S] SOUND: {sound_label}",
         ]
-        if self.save_path.exists():
-            lines.append("[F9] CONTINUE SAVED QUEST")
-
         for idx, line in enumerate(lines):
-            color = (96, 232, 136) if "ENTER" in line or "F9" in line else (176, 188, 212)
-            txt = self.font_sm.render(line, True, color)
-            self.screen.blit(txt, txt.get_rect(centerx=LOGICAL_W // 2, y=230 + idx * 15))
-
-    def _render_victory_screen(self) -> None:
-        self.screen.fill((14, 22, 24))
-        pygame.draw.rect(self.screen, (248, 216, 64), pygame.Rect(24, 20, LOGICAL_W - 48, LOGICAL_H - 40), 2)
-
-        heading = self.font_xl.render("CURSE BROKEN!", True, (248, 216, 64))
-        sub = self.font_md.render(
-            "ALL WARLOCKS DEFEATED - MERVYN IS HUMAN ONCE MORE", True, (96, 232, 136)
-        )
-        score_txt = self.font_md.render(
-            f"FINAL SCORE: {self.player.score:07d}   (SEED {self.master_seed})",
-            True,
-            (240, 244, 252),
-        )
-        prompt = self.font_sm.render("[ENTER] RETURN TO TITLE   [ESC] QUIT", True, (176, 188, 212))
-
-        self.screen.blit(heading, heading.get_rect(centerx=LOGICAL_W // 2, y=72))
-        self.screen.blit(sub, sub.get_rect(centerx=LOGICAL_W // 2, y=132))
-        self.screen.blit(score_txt, score_txt.get_rect(centerx=LOGICAL_W // 2, y=184))
-        self.screen.blit(prompt, prompt.get_rect(centerx=LOGICAL_W // 2, y=256))
+            txt = self.font_sm.render(line, True, (176, 188, 212))
+            self.screen.blit(txt, txt.get_rect(centerx=LOGICAL_W // 2, y=286 + idx * 16))
 
     def run(self) -> None:
         while self.running:

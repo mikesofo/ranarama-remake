@@ -16,6 +16,14 @@ DEFAULT_SETTINGS_PATH = Path("settings.json")
 DEFAULT_MUSIC_VOLUME = 0.7
 DEFAULT_SFX_VOLUME = 0.8
 DEFAULT_MUSIC_STYLE = MUSIC_STYLES[0]
+TRACK_PREVIEWS: tuple[str, ...] = ("TITLE", "DUNGEON", "RITUAL")
+DISPLAY_MODES: tuple[str, ...] = ("1X", "2X", "FULLSCREEN")
+DEFAULT_TRACK_PREVIEW = TRACK_PREVIEWS[0]
+DEFAULT_DISPLAY_MODE = DISPLAY_MODES[0]
+
+
+def _coerce_choice(value: object, choices: tuple[str, ...], default: str) -> str:
+    return value if isinstance(value, str) and value in choices else default
 
 
 def _clamp_volume(value: object, default: float) -> float:
@@ -37,6 +45,8 @@ class GameSettings:
     difficulty: str = DIFFICULTY_DEFAULT
     ritual_word: str = DEFAULT_RITUAL_WORD
     screen_flash: bool = True
+    track_preview: str = DEFAULT_TRACK_PREVIEW
+    display_mode: str = DEFAULT_DISPLAY_MODE
 
 
 def load_settings(path: Path) -> GameSettings:
@@ -61,6 +71,12 @@ def load_settings(path: Path) -> GameSettings:
     settings.ritual_word = word if is_valid_ritual_word(word) else DEFAULT_RITUAL_WORD
 
     settings.screen_flash = _coerce_bool(payload.get("screen_flash"), True)
+    settings.track_preview = _coerce_choice(
+        payload.get("track_preview"), TRACK_PREVIEWS, DEFAULT_TRACK_PREVIEW
+    )
+    settings.display_mode = _coerce_choice(
+        payload.get("display_mode"), DISPLAY_MODES, DEFAULT_DISPLAY_MODE
+    )
     return settings
 
 
@@ -78,6 +94,12 @@ def save_settings(path: Path, settings: GameSettings) -> None:
     )
     settings.muted = _coerce_bool(settings.muted, False)
     settings.screen_flash = _coerce_bool(settings.screen_flash, True)
+    settings.track_preview = _coerce_choice(
+        settings.track_preview, TRACK_PREVIEWS, DEFAULT_TRACK_PREVIEW
+    )
+    settings.display_mode = _coerce_choice(
+        settings.display_mode, DISPLAY_MODES, DEFAULT_DISPLAY_MODE
+    )
 
     payload = {
         "music_volume": settings.music_volume,
@@ -87,5 +109,7 @@ def save_settings(path: Path, settings: GameSettings) -> None:
         "difficulty": settings.difficulty,
         "ritual_word": settings.ritual_word,
         "screen_flash": settings.screen_flash,
+        "track_preview": settings.track_preview,
+        "display_mode": settings.display_mode,
     }
     path.write_text(json.dumps(payload, indent=2), encoding="utf-8")

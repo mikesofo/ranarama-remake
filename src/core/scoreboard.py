@@ -80,8 +80,10 @@ def save_high_scores(path: Path, scores: list[HighScoreEntry]) -> None:
 
 
 def record_high_score(
-    path: Path, entry: HighScoreEntry
+    path: Path, entry: HighScoreEntry, *, is_practice: bool = False
 ) -> tuple[list[HighScoreEntry], int | None]:
+    if is_practice:
+        return [], None
     scores = load_high_scores(path)
     scores.append(entry)
     scores.sort(key=_sort_key, reverse=True)
@@ -93,3 +95,7 @@ def record_high_score(
             break
     save_high_scores(path, trimmed)
     return trimmed, inserted
+
+
+def reset_high_scores(path: Path) -> None:
+    save_high_scores(path, [])

@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from typing import Literal
 
 Direction = Literal["N", "S", "E", "W"]
-GlyphType = Literal["SORCERY", "POWER", "SEEING", "TRAVEL"]
+GlyphType = Literal["SORCERY", "POWER", "SEEING", "TRAVEL", "RESET"]
 RuneType = Literal["RED", "BLUE", "GREEN", "GOLD"]
 
 OPPOSITE_DIR: dict[Direction, Direction] = {"N": "S", "S": "N", "E": "W", "W": "E"}
@@ -126,6 +126,8 @@ class EnergyCrystal:
     y: float
     energy_value: float = 35.0
     collected: bool = False
+    infinite: bool = False
+    cooldown: float = 0.0
 
 
 @dataclass(slots=True)
@@ -165,6 +167,7 @@ class Warlock:
     scramble_swaps: int
     ritual_duration: float
     defeated: bool = False
+    kind: str = "WIZARD"
 
 
 @dataclass(slots=True)
@@ -826,6 +829,7 @@ def generate_dungeon_level(
                     y=wy,
                     scramble_swaps=min(12, 3 + tier),
                     ritual_duration=max(10.0, 22.0 - tier * 1.2),
+                    kind="WIZARD" if tier < 4 else "NECROMANCER",
                 )
                 entity_seq += 1
         elif idx == warlock_quota:

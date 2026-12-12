@@ -13,6 +13,7 @@ class GlyphActionResult:
     handled: bool
     open_overlay: str | None = None  # "SORCERY" | "SEEING" | "TRAVEL" | None
     message: str = ""
+    reset_practice: bool = False
 
 
 def find_nearby_glyph(room: RoomState, px: float, py: float, radius: float = 22.0) -> FloorGlyph | None:
@@ -37,6 +38,12 @@ def activate_floor_glyph(
         return GlyphActionResult(handled=True, open_overlay="SEEING", message="Automap revealed")
     if gtype == "TRAVEL":
         return GlyphActionResult(handled=True, open_overlay="TRAVEL", message="Dungeon shaft open")
+    if gtype == "RESET":
+        return GlyphActionResult(
+            handled=True,
+            reset_practice=True,
+            message="Practice chamber restored",
+        )
     if gtype == "POWER":
         if glyph.used:
             return GlyphActionResult(handled=False, message="Glyph depleted")

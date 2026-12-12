@@ -781,6 +781,56 @@ class SpriteFactory:
             )
         return self._cache[key]
 
+    def get_heal_pedestal_sprite(self, frame: int = 0) -> pygame.Surface:
+        """A stepped stone pedestal cradling a pulsing green heal crystal.
+
+        Deterministic for a given ``frame`` (phase 0..3); the crystal glow and
+        size pulse breathe across the four frames.
+        """
+        idx = frame % 4
+        key = (f"heal_pedestal_{idx}", self.scale)
+        if key not in self._cache:
+            s = max(1, self.scale)
+            size = 24 * s
+            surf = pygame.Surface((size, size), flags=pygame.SRCALPHA)
+            cx = size // 2
+            stone = (118, 110, 98)
+            stone_hi = (166, 156, 138)
+            stone_lo = (74, 68, 60)
+            # Stepped base and short column.
+            pygame.draw.rect(surf, stone, pygame.Rect(4 * s, size - 6 * s, size - 8 * s, 5 * s))
+            pygame.draw.line(
+                surf, stone_hi, (4 * s, size - 6 * s), (size - 5 * s, size - 6 * s)
+            )
+            pygame.draw.rect(surf, stone, pygame.Rect(7 * s, 12 * s, size - 14 * s, size - 18 * s))
+            pygame.draw.line(surf, stone_hi, (7 * s, 12 * s), (7 * s, size - 6 * s))
+            pygame.draw.line(surf, stone_lo, (size - 8 * s, 12 * s), (size - 8 * s, size - 6 * s))
+            pygame.draw.rect(surf, stone, pygame.Rect(5 * s, 9 * s, size - 10 * s, 4 * s))
+            # Breathing green heal crystal above the column.
+            pulse = (0, 1, 2, 1)[idx]
+            orb_y = 7 * s
+            halo_r = int((7 + pulse) * s)
+            halo = self._burst_surface(
+                halo_r * 2, (72, 232, 152, 120 + pulse * 20)
+            )
+            surf.blit(halo, halo.get_rect(center=(cx, orb_y)))
+            radius = int((3 + pulse // 2) * s)
+            pygame.draw.polygon(
+                surf,
+                (72, 232, 152, 255),
+                [
+                    (cx, orb_y - radius * 2),
+                    (cx + radius, orb_y),
+                    (cx, orb_y + radius),
+                    (cx - radius, orb_y),
+                ],
+            )
+            pygame.draw.line(
+                surf, (200, 255, 224, 235), (cx, orb_y - radius), (cx, orb_y + radius // 2)
+            )
+            self._cache[key] = self._finish_entity(surf)
+        return self._cache[key]
+
     def get_rune_sprite(self, rune_type: str) -> pygame.Surface:
         rune_key = rune_type.upper()
         key = (f"rune_{rune_key}", self.scale)
@@ -856,6 +906,27 @@ class SpriteFactory:
                     (cx - inner, cy),
                 ]
                 pygame.draw.polygon(surf, accent, pts, width=max(1, self.scale))
+            elif g_type == "RESET":
+                # Counter-clockwise circular arrow: a near-full ring with a
+                # triangular head, reading as "restore / refill".
+                arc = pygame.Rect(
+                    cx - inner, cy - inner, inner * 2, inner * 2
+                )
+                pygame.draw.arc(
+                    surf, accent, arc, 0.55, math.tau - 0.45, max(1, self.scale)
+                )
+                head = max(2, inner // 3)
+                hx = cx + int(inner * math.cos(0.55))
+                hy = cy + int(inner * math.sin(0.55))
+                pygame.draw.polygon(
+                    surf,
+                    accent,
+                    [
+                        (hx + head, hy - head),
+                        (hx - head, hy),
+                        (hx + head, hy + head),
+                    ],
+                )
 
             self._cache[key] = self._finish_entity(surf)
         return self._cache[key]
