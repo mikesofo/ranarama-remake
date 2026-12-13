@@ -235,6 +235,8 @@ class PlayerSimState:
     fire_cooldown: float = 0.0
     invuln_timer: float = 0.0
     foolsbane_timer: float = 0.0
+    demon_timer: float = 0.0
+    demon_fire_cooldown: float = 0.0
     secret_doors_revealed: bool = False
     runes: dict[RuneType, int] = field(
         default_factory=lambda: {"RED": 0, "BLUE": 0, "GREEN": 0, "GOLD": 0}
@@ -267,6 +269,27 @@ def can_fire_weapons(room: RoomState) -> bool:
     return not any(not r.collected and r.ttl > 0.0 for r in room.active_runes)
 
 
+MINION_ARCHETYPE_STATS: dict[str, tuple[float, float, float]] = {
+    # archetype: (hp_mult, speed_mult, damage_mult)
+    "rat": (0.65, 1.32, 0.75),
+    "skull": (1.00, 1.00, 1.00),
+    "blob": (1.35, 0.78, 1.10),
+    "bat": (0.80, 1.40, 0.90),
+    "blade": (1.10, 1.30, 1.20),
+    "archer": (1.05, 0.92, 1.15),
+    "wraith": (1.25, 1.12, 1.30),
+    "golem": (2.25, 0.68, 1.60),
+}
+
+
+def _minion_stats_for(archetype: str, level_index: int) -> tuple[float, float, float]:
+    hp_m, spd_m, dmg_m = MINION_ARCHETYPE_STATS.get(archetype, (1.0, 1.0, 1.0))
+    base_hp = (20.0 + level_index * 6.0) * hp_m
+    base_spd = (52.0 + level_index * 6.0) * spd_m
+    base_dmg = (12.0 + level_index * 2.5) * dmg_m
+    return base_hp, base_spd, base_dmg
+
+
 def step_room_simulation(
     level: DungeonLevel,
     player: PlayerSimState,
@@ -279,6 +302,7 @@ def step_room_simulation(
     dt: float,
     practice: bool = False,
     score_multiplier: float = 1.0,
+    defensive_tier: int = 0,
 ) -> SimEvents:
     """Advances one deterministic simulation tick in the active room."""
     events = SimEvents()
@@ -288,6 +312,37 @@ def step_room_simulation(
     player.fire_cooldown = max(0.0, player.fire_cooldown - dt)
     player.invuln_timer = max(0.0, player.invuln_timer - dt)
     player.foolsbane_timer = max(0.0, player.foolsbane_timer - dt)
+    player.demon_timer = max(0.0, player.demon_timer - dt)
+    player.demon_fire_cooldown = max(0.0, player.demon_fire_cooldown - dt)
+
+    if player.demon_timer > 0.0 and player.demon_fire_cooldown <= 0.0:
+        targets: list[tuple[float, float, float]] = []
+        for m in room.minions:
+            if m.alive:
+                targets.append((_dist_sq(player.x, player.y, m.x, m.y), m.x, m.y))
+        if room.warlock is not None and not room.warlock.defeated:
+            targets.append(
+                (
+                    _dist_sq(player.x, player.y, room.warlock.x, room.warlock.y),
+                    room.warlock.x,
+                    room.warlock.y,
+                )
+            )
+        if targets:
+            _, tx, ty = min(targets, key=lambda item: item[0])
+            angle = math.atan2(ty - player.y, tx - player.x)
+            bolt_speed = 290.0
+            projectiles.append(
+                Projectile(
+                    x=player.x + math.cos(angle) * 14.0,
+                    y=player.y + math.sin(angle) * 14.0,
+                    vx=math.cos(angle) * bolt_speed,
+                    vy=math.sin(angle) * bolt_speed,
+                    damage=28.0,
+                    remaining_range=260.0,
+                )
+            )
+            player.demon_fire_cooldown = 0.55
 
     walls = effective_wall_rects(room, player.secret_doors_revealed)
 
@@ -404,7 +459,7 @@ def step_room_simulation(
         elif gen.spawn_timer <= 0.0 and len(room.minions) < 12:
             gen.spawn_timer = gen.spawn_interval
             angle = rng.uniform(0.0, math.tau)
-            spd = 52.0 + level.level_index * 6.0
+            m_hp, spd, m_dmg = _minion_stats_for(gen.spawn_archetype, level.level_index)
             room.minions.append(
                 Minion(
                     minion_id=next_id,
@@ -413,8 +468,8 @@ def step_room_simulation(
                     y=gen.y,
                     vx=math.cos(angle) * spd,
                     vy=math.sin(angle) * spd,
-                    hp=20.0 + level.level_index * 6.0,
-                    damage=12.0 + level.level_index * 2.5,
+                    hp=m_hp,
+                    damage=m_dmg,
                     speed=spd,
                 )
             )
@@ -428,8 +483,19 @@ def step_room_simulation(
         dy = (player.y - minion.y) * flee_sign
         d = math.hypot(dx, dy)
         if d > 1e-4:
-            minion.vx = (dx / d) * minion.speed
-            minion.vy = (dy / d) * minion.speed
+            nx, ny = dx / d, dy / d
+            if minion.archetype == "archer" and flee_sign > 0.0:
+                if d < 75.0:
+                    nx, ny = -nx, -ny
+                elif d < 125.0:
+                    nx, ny = -ny * 0.75, nx * 0.75
+            elif minion.archetype in ("bat", "wraith"):
+                wobble = math.sin((minion.x + minion.y) * 0.05 + minion.minion_id) * 0.45
+                nx, ny = nx - ny * wobble, ny + nx * wobble
+                norm = math.hypot(nx, ny) or 1.0
+                nx, ny = nx / norm, ny / norm
+            minion.vx = nx * minion.speed
+            minion.vy = ny * minion.speed
         minion.x, minion.y = move_circle_with_slide(
             minion.x, minion.y, minion.vx * dt, minion.vy * dt, MINION_RADIUS, walls
         )
@@ -443,6 +509,25 @@ def step_room_simulation(
         ):
             events.damage_taken += minion.damage
             player.invuln_timer = 0.65
+            if defensive_tier > 0:
+                minion.hp -= 8.0 + defensive_tier * 6.0
+                kx = minion.x - player.x
+                ky = minion.y - player.y
+                kd = math.hypot(kx, ky)
+                if kd > 1e-4:
+                    push = 18.0 + defensive_tier * 2.0
+                    minion.x, minion.y = move_circle_with_slide(
+                        minion.x,
+                        minion.y,
+                        (kx / kd) * push,
+                        (ky / kd) * push,
+                        MINION_RADIUS,
+                        walls,
+                    )
+                if minion.hp <= 0.0:
+                    minion.alive = False
+                    events.minions_killed += 1
+                    player.score += int(25 * score_multiplier)
 
     room.minions[:] = [m for m in room.minions if m.alive]
 

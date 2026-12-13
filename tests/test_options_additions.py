@@ -87,7 +87,8 @@ def test_options_music_suite_cycles_sound_and_persists(tmp_path) -> None:
         app._open_options("TITLE")
         rows = app._options_rows()
         assert rows[10].action == "music_suite"
-        assert rows[11].action == "back"
+        assert rows[11].action == "power_regen"
+        assert rows[12].action == "back"
         assert app.sound.suite == "GOLDBERG"
 
         app.option_sel = 10

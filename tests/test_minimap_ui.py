@@ -130,6 +130,13 @@ def test_draw_minimap_marks_cleared_warlock_and_travel_sparkle(
     assert level.rooms[warlock_coord].warlock is not None
     level.rooms[warlock_coord].warlock.defeated = True
 
+    travel_coord = next(
+        coord
+        for coord, room in sorted(level.rooms.items())
+        if any(g.glyph_type == "TRAVEL" for g in room.glyphs)
+    )
+    level.rooms[travel_coord].explored = True
+
     view = build_minimap(level, spawn)
     assert any(room.cleared_warlock for room in view.rooms)
     assert view.travel_glyphs

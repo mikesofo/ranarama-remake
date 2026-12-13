@@ -342,23 +342,42 @@ class OverlayRenderer:
         current_level: int,
         selected_level: int,
         total_levels: int = 8,
+        *,
+        adjacent_only: bool = False,
+        allowed_levels: list[int] | None = None,
     ) -> None:
         box = pygame.Rect(68, 44, 344, 272)
         pygame.draw.rect(surface, (18, 20, 32), box)
         pygame.draw.rect(surface, (248, 196, 64), box, 2)
-        self._center_text(surface, "GLYPH OF TRAVEL - DUNGEON SHAFT", 58, (248, 216, 64))
+        title = (
+            "STONE STAIRWAY - ADJACENT FLOORS"
+            if adjacent_only
+            else "STONE STAIRWAY - ALL FLOORS"
+        )
+        self._center_text(surface, title, 58, (248, 216, 64))
 
         for lvl in range(total_levels):
             y = 88 + lvl * 22
             row = pygame.Rect(110, y, 260, 18)
+            if allowed_levels is not None:
+                reachable = lvl in allowed_levels
+            else:
+                reachable = (not adjacent_only) or (abs(lvl - current_level) <= 1)
             if lvl == selected_level:
                 pygame.draw.rect(surface, (56, 68, 96), row)
                 pygame.draw.rect(surface, (248, 216, 64), row, 1)
-            tag = "  <-- HERE" if lvl == current_level else ""
-            txt = self.font_sm.render(f"DUNGEON LEVEL {lvl + 1}{tag}", True, (236, 240, 248))
+            tag = (
+                "  <-- HERE"
+                if lvl == current_level
+                else ("" if reachable else "  [SEALED]")
+            )
+            color = (236, 240, 248) if reachable else (112, 120, 138)
+            txt = self.font_sm.render(f"DUNGEON LEVEL {lvl + 1}{tag}", True, color)
             surface.blit(txt, (124, y + 3))
 
-        self._center_text(surface, "[UP/DOWN] SELECT   [E] TRAVEL   [ESC] EXIT", 286, (160, 176, 196))
+        self._center_text(
+            surface, "[UP/DOWN] SELECT   [E] TRAVEL   [ESC] EXIT", 286, (160, 176, 196)
+        )
 
     def _center_text(
         self,

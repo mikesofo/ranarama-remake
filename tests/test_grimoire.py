@@ -29,7 +29,7 @@ def _section(title: str) -> GrimoireSection:
 
 def test_grimoire_sections_cover_required_content() -> None:
     titles = [section.title for section in GRIMOIRE_SECTIONS]
-    assert titles == ["MINIONS", "WARLOCKS", "GLYPHS", "SCHOOLS", "KEYBINDS"]
+    assert titles == ["MINIONS", "WARLOCKS", "GLYPHS", "RUNES", "SCHOOLS", "KEYBINDS"]
 
     minions = _section("MINIONS").entries
     assert len(minions) == 8

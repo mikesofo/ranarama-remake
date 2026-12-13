@@ -391,6 +391,26 @@ def _alcove_arch_contains(
     return dx * dx + dy * dy <= span * span
 
 
+_STAIRWAY_GRID: tuple[str, ...] = (
+    "..FFFFFFFFFFFF..",
+    ".FBBBBBBBBBBBBF.",
+    ".FB##########BF.",
+    ".FB#HHHHHHHH#BF.",
+    ".FB#TTTTTTTT#BF.",
+    ".FB#RRRRRRRR#BF.",
+    ".FB#HHHHHHHH#BF.",
+    ".FB#TTTTTTTT#BF.",
+    ".FB#RRRRRRRR#BF.",
+    ".FB##HHHHHH##BF.",
+    ".FB##TTTTTT##BF.",
+    ".FB##RRRRRR##BF.",
+    ".FB###KKKK###BF.",
+    ".FB##########BF.",
+    ".FBBBBBBBBBBBBF.",
+    "..FFFFFFFFFFFF..",
+)
+
+
 @dataclass(slots=True)
 class SpriteFactory:
     """Procedural pixel-art sprite generator and cache for Ranarama."""
@@ -650,13 +670,34 @@ class SpriteFactory:
             pal["R"] = (72, 168, 248, 255)
             pal["S"] = (136, 208, 255, 255)
         match archetype:
-            case "blade":
+            case "blade" | "bat":
                 grid = _MINION_BLADE
-            case "blob":
+            case "blob" | "golem" | "rat":
                 grid = _MINION_BLOB
             case _:
                 grid = _MINION_SKULL
         base = self._finish_entity(_render_ascii_grid(grid, pal, self.scale))
+        if not frightened:
+            tint_map = {
+                "wraith": (110, 210, 245, 215),
+                "golem": (175, 188, 212, 255),
+                "rat": (156, 214, 112, 255),
+                "bat": (196, 132, 232, 255),
+                "archer": (244, 214, 148, 255),
+            }
+            tint = tint_map.get(archetype)
+            if tint is not None:
+                base.fill(tint, special_flags=pygame.BLEND_RGBA_MULT)
+            if archetype == "archer":
+                bw, bh = base.get_size()
+                pygame.draw.arc(
+                    base,
+                    (248, 216, 64, 255),
+                    pygame.Rect(int(bw * 0.62), 2, max(4, bw // 3), bh - 4),
+                    -1.3,
+                    1.3,
+                    max(1, self.scale),
+                )
         w, h = base.get_size()
         scale = max(1, self.scale)
 
@@ -899,13 +940,22 @@ class SpriteFactory:
                 pygame.draw.ellipse(surf, accent, rect, width=max(1, self.scale))
                 pygame.draw.circle(surf, fg, (cx, cy), max(2, inner // 3))
             elif g_type == "TRAVEL":
-                pts = [
-                    (cx, cy - inner),
-                    (cx + inner, cy),
-                    (cx, cy + inner),
-                    (cx - inner, cy),
-                ]
-                pygame.draw.polygon(surf, accent, pts, width=max(1, self.scale))
+                # 16x16 exact floor-tile stone stairwell matching dungeon slate masonry
+                stair_pal = dict(PALETTE)
+                stair_pal.update(
+                    {
+                        "F": (108, 92, 70, 200),     # Subtle floor-tile blend rim
+                        "B": (48, 56, 74, 255),      # Chiseled slate stairwell border
+                        "#": (16, 20, 28, 255),      # Deep stone mortar shadow
+                        "H": (88, 102, 128, 255),    # Crisp chiseled top step edge
+                        "T": (56, 66, 88, 255),      # Dark slate stone step tread
+                        "R": (30, 36, 50, 255),      # Recessed stone step riser
+                        "K": (12, 14, 20, 255),      # Dark lower shaft opening
+                    }
+                )
+                stair_surf = _render_ascii_grid(_STAIRWAY_GRID, stair_pal, self.scale)
+                self._cache[key] = stair_surf
+                return stair_surf
             elif g_type == "RESET":
                 # Counter-clockwise circular arrow: a near-full ring with a
                 # triangular head, reading as "restore / refill".

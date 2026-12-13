@@ -74,6 +74,7 @@ SFX_NAMES: frozenset[str] = frozenset(
         "ritual_win",
         "ritual_lose",
         "player_hurt",
+        "room_jump",
     }
 )
 
@@ -2354,6 +2355,12 @@ def _build_sfx(name: str, sample_rate: int) -> array.array:
         )
     elif name == "player_hurt":
         samples = _sweep(200.0, 60.0, 0.20, sample_rate, "saw", volume=0.35)
+    elif name == "room_jump":
+        hop = _melody(
+            [60, 67, 72, 79], 0.032, sample_rate, waveform="triangle", volume=0.32, release=0.02
+        )
+        whoosh = _sweep(220.0, 660.0, 0.13, sample_rate, "pulse", duty=0.25, volume=0.18)
+        samples = _mix(hop, whoosh)
     else:
         raise ValueError(f"unknown sound effect: {name!r}")
     return _clamp(samples)
@@ -2472,7 +2479,32 @@ def _load_track_asset(
         nframes = int(entry.get("nframes", 0))
         if nframes <= 0:
             return None
-        with wave.open(str(root / name), "rb") as handle:
+        asset_path = root / name
+        if asset_path.suffix.lower() == ".ogg":
+            if pygame is None:
+                return None
+            did_init = False
+            if not pygame.mixer.get_init():
+                pygame.mixer.init(frequency=int(sample_rate), size=-16, channels=1, buffer=512)
+                did_init = True
+            try:
+                mixer_info = pygame.mixer.get_init()
+                if not mixer_info or mixer_info[0] != int(sample_rate):
+                    return None
+                snd = pygame.mixer.Sound(file=str(asset_path))
+                raw = snd.get_raw()
+                samples = array.array("h")
+                samples.frombytes(raw)
+                channels = mixer_info[2]
+                if channels > 1:
+                    samples = samples[::channels]
+                if len(samples) != nframes:
+                    return None
+                return samples
+            finally:
+                if did_init:
+                    pygame.mixer.quit()
+        with wave.open(str(asset_path), "rb") as handle:
             if handle.getframerate() != int(sample_rate):
                 return None
             if handle.getnchannels() != 1 or handle.getsampwidth() != 2:
@@ -2796,7 +2828,8 @@ class SoundFX:
             if pygame.mixer.get_init() != (SAMPLE_RATE, -16, 1):
                 if pygame.mixer.get_init() is not None:
                     pygame.mixer.quit()
-                pygame.mixer.init(frequency=SAMPLE_RATE, size=-16, channels=1, buffer=512)
+                pygame.mixer.init(frequency=SAMPLE_RATE, size=-16, channels=1, buffer=2048)
+            pygame.mixer.set_num_channels(16)
             pygame.mixer.set_reserved(1)
             music_channel = pygame.mixer.Channel(0)
             sfx_sounds = {name: self._to_sound(synth_sfx(name)) for name in SFX_NAMES}
@@ -2885,7 +2918,11 @@ class SoundFX:
             return
         if name not in TRACKS:
             raise ValueError(f"unknown track: {name!r}")
-        if name == self._current_track and self._playing is not None:
+        if (
+            name == self._current_track
+            and self._playing is not None
+            and (not self._enabled or self.muted or self.music_channel_busy)
+        ):
             return
         self._current_track = name
         if self._enabled and not self.muted:

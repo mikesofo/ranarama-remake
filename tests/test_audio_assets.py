@@ -331,19 +331,21 @@ def test_shipped_asset_manifest_is_current(monkeypatch) -> None:
     source = Path(sound_fx.__file__).read_bytes()
     assert manifest["source_sha256"] == hashlib.sha256(source).hexdigest()
 
-    wav_paths = list(manifest_path.parent.glob("*.wav"))
-    assert len(wav_paths) == 18
+    ogg_paths = list(manifest_path.parent.glob("*.ogg"))
+    assert len(ogg_paths) == 18
 
     total_bytes = 0
     for key, entry in manifest["entries"].items():
-        wav_path = manifest_path.parent / entry["file"]
-        assert wav_path.is_file(), key
-        total_bytes += wav_path.stat().st_size
-        with wave.open(str(wav_path), "rb") as handle:
-            assert handle.getnchannels() == 1
-            assert handle.getsampwidth() == 2
-            assert handle.getframerate() == sound_fx.SAMPLE_RATE
-            assert handle.getnframes() == entry["nframes"]
+        ogg_path = manifest_path.parent / entry["file"]
+        assert ogg_path.is_file(), key
+        total_bytes += ogg_path.stat().st_size
+        import pygame
+        if not pygame.mixer.get_init():
+            pygame.mixer.init(frequency=sound_fx.SAMPLE_RATE, size=-16, channels=1, buffer=512)
+        snd = pygame.mixer.Sound(file=str(ogg_path))
+        mixer_channels = pygame.mixer.get_init()[2]
+        nframes = len(snd.get_raw()) // (2 * mixer_channels)
+        assert nframes == entry["nframes"]
 
     assert total_bytes < 250 * 1024 * 1024
 

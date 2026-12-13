@@ -8,6 +8,7 @@ from src.core.difficulty import tier_for
 from src.core.grimoire import GrimoireSection
 from src.core.scoreboard import HighScoreEntry
 from src.core.settings import GameSettings
+from src.render.sprite_factory import SpriteFactory
 
 SCREEN_W = 640
 SCREEN_H = 360
@@ -38,9 +39,9 @@ ABOUT_AUTHOR = "MICHALIS SOFOPOULOS, 2026"
 
 OPTIONS_ROW_X = 100
 OPTIONS_ROW_W = 440
-OPTIONS_ROW_H = 20
+OPTIONS_ROW_H = 19
 OPTIONS_ROW_GAP = 2
-OPTIONS_TOP = 48
+OPTIONS_TOP = 42
 
 WORD_SLOT_COUNT = 8
 WORD_SLOT_W = 22
@@ -128,6 +129,8 @@ class MenuRenderer:
         self.title_footer_rect: pygame.Rect | None = None
         self.title_button_rects: dict[str, pygame.Rect] = {}
         self.about_credit_lines: list[str] = []
+        self._sprites = SpriteFactory(scale=2)
+        self._dungeon_bg: pygame.Surface | None = None
 
     # -- item builders -------------------------------------------------
     def title_items(
@@ -175,6 +178,10 @@ class MenuRenderer:
         ritual_word = (
             "RANDOM (PRESET POOL)" if tier.random_ritual_word else settings.ritual_word
         )
+        regen_forbidden = not tier.allow_power_regen
+        power_regen_value = (
+            "OFF (FORBIDDEN)" if regen_forbidden else _on_off(settings.power_regen)
+        )
         reset_value = "CONFIRM? Y/N" if reset_confirm else "ENTER"
         return [
             OptionRow(
@@ -199,6 +206,12 @@ class MenuRenderer:
             OptionRow("reset_scores", "RESET HIGH SCORES", reset_value),
             OptionRow(
                 "music_suite", "MUSIC SUITE", settings.music_suite.replace("_", " ")
+            ),
+            OptionRow(
+                "power_regen",
+                "POWER REGEN",
+                power_regen_value,
+                disabled=regen_forbidden,
             ),
             OptionRow("back", "BACK", ""),
         ]
@@ -306,49 +319,165 @@ class MenuRenderer:
     ) -> None:
         self._draw_beveled_button(surface, label, rect, selected, disabled)
 
+    def _get_dungeon_backdrop(self) -> pygame.Surface:
+        """Build and cache a weathered stone-masonry dungeon wall backdrop."""
+        if self._dungeon_bg is not None:
+            return self._dungeon_bg
+        bg = pygame.Surface((SCREEN_W, SCREEN_H))
+        bg.fill((14, 17, 24))
+        brick_w = 40
+        brick_h = 20
+        for row in range(0, SCREEN_H + brick_h, brick_h):
+            row_idx = row // brick_h
+            offset = (brick_w // 2) if (row_idx % 2 == 1) else 0
+            for col in range(-brick_w, SCREEN_W + brick_w, brick_w):
+                bx = col + offset
+                by = row
+                h = (row_idx * 37 + (col // brick_w) * 19) & 15
+                r = 22 + (h % 7)
+                g = 26 + ((h * 3) % 9)
+                b = 34 + ((h * 5) % 10)
+                rect = pygame.Rect(bx + 1, by + 1, brick_w - 2, brick_h - 2)
+                pygame.draw.rect(bg, (r, g, b), rect)
+                pygame.draw.line(
+                    bg, (r + 10, g + 11, b + 13), (rect.left, rect.top), (rect.right - 1, rect.top)
+                )
+                pygame.draw.line(
+                    bg, (r + 7, g + 8, b + 10), (rect.left, rect.top), (rect.left, rect.bottom - 1)
+                )
+                pygame.draw.line(
+                    bg, (10, 12, 17), (rect.left, rect.bottom), (rect.right, rect.bottom)
+                )
+                if h in (3, 11):
+                    pygame.draw.rect(bg, (16, 20, 26), (rect.left + 6 + (h % 14), rect.top + 6, 3, 2))
+                elif h == 7:
+                    pygame.draw.rect(bg, (28, 44, 34), (rect.left + 10, rect.bottom - 3, 5, 2))
+
+        for pillar_x in (46, SCREEN_W - 74):
+            pillar = pygame.Rect(pillar_x, 0, 28, SCREEN_H)
+            pygame.draw.rect(bg, (20, 23, 32), pillar)
+            pygame.draw.line(bg, (44, 50, 66), (pillar.left + 2, 0), (pillar.left + 2, SCREEN_H))
+            pygame.draw.line(bg, (10, 12, 17), (pillar.right - 2, 0), (pillar.right - 2, SCREEN_H))
+            for band_y in range(16, SCREEN_H, 32):
+                pygame.draw.line(bg, (12, 14, 20), (pillar.left, band_y), (pillar.right - 1, band_y))
+                pygame.draw.line(
+                    bg, (38, 44, 58), (pillar.left + 1, band_y + 1), (pillar.right - 2, band_y + 1)
+                )
+
+        vignette = pygame.Surface((SCREEN_W, SCREEN_H), pygame.SRCALPHA)
+        for step in range(28):
+            alpha = int(135 * ((28 - step) / 28) ** 1.8)
+            rect = pygame.Rect(step * 4, step * 2, SCREEN_W - step * 8, SCREEN_H - step * 4)
+            if rect.width > 0 and rect.height > 0:
+                pygame.draw.rect(vignette, (6, 8, 12, alpha), rect, 3)
+        bg.blit(vignette, (0, 0))
+        self._dungeon_bg = bg
+        return bg
+
+    def _draw_dungeon_atmosphere(
+        self, surface: pygame.Surface, band: pygame.Rect, tick: int
+    ) -> None:
+        """Render warm flickering braziers, light pools, and rising arcane motes."""
+        surface.blit(self._get_dungeon_backdrop(), (0, 0))
+        brazier = self._sprites.build_ritual_brazier(frame=tick // 4)
+        glow_surf = pygame.Surface((130, 130), pygame.SRCALPHA)
+        flicker = ((tick * 7) % 11) - 5
+        for radius, alpha in ((62, 16), (44, 26), (26, 38)):
+            pygame.draw.circle(
+                glow_surf, (248, 168, 56, alpha), (65, 65), max(8, radius + flicker // 2)
+            )
+        brazier_y = max(band.top + 38, (band.top + band.bottom) // 2 - 22)
+        for bx in (110, SCREEN_W - 110):
+            surface.blit(glow_surf, glow_surf.get_rect(center=(bx, brazier_y + 10)))
+            surface.blit(brazier, brazier.get_rect(center=(bx, brazier_y + 18)))
+            for idx in range(5):
+                ex = bx - 6 + ((idx * 17 + tick * 3) % 13)
+                ey = brazier_y - 4 - ((idx * 19 + tick * 2) % 46)
+                if band.top <= ey < band.bottom:
+                    surface.set_at((ex, ey), (255, 206 - idx * 18, 72))
+
+        for index in range(16):
+            x = 84 + (index * 89 + tick * 5) % (SCREEN_W - 168)
+            rise = (index * 47 + tick * 2) % max(16, band.height)
+            y = band.bottom - 6 - rise
+            if band.top <= y < band.bottom:
+                color = (96, 226, 176) if (index % 3 == 0) else (236, 196, 88)
+                surface.set_at((x, y), color)
+
+    def _draw_grimoire_crest(
+        self, surface: pygame.Surface, center: tuple[int, int], tick: int
+    ) -> None:
+        """Render an open ancient pixel-art Grimoire emitting glowing spell glyphs."""
+        cx, cy = center
+        # Soft arcane aura behind the open pages
+        aura = pygame.Surface((96, 44), pygame.SRCALPHA)
+        pulse = 22 + ((tick * 3) % 14)
+        pygame.draw.ellipse(aura, (64, 210, 232, pulse), (8, 4, 80, 34))
+        pygame.draw.ellipse(aura, (248, 212, 72, pulse // 2), (20, 8, 56, 26))
+        surface.blit(aura, aura.get_rect(center=(cx, cy - 2)))
+
+        # Leather cover boards with gilded corners
+        cover = pygame.Rect(cx - 28, cy - 7, 56, 17)
+        pygame.draw.rect(surface, (74, 34, 24), cover)
+        pygame.draw.rect(surface, COLOR_GOLD, cover, 1)
+        for corner_x in (cover.left, cover.right - 3):
+            for corner_y in (cover.top, cover.bottom - 3):
+                pygame.draw.rect(surface, COLOR_GOLD, (corner_x, corner_y, 3, 3))
+
+        # Left and right parchment pages arching out from the central spine
+        left_page = [(cx - 25, cy - 9), (cx - 2, cy - 7), (cx - 2, cy + 7), (cx - 25, cy + 6)]
+        right_page = [(cx + 2, cy - 7), (cx + 25, cy - 9), (cx + 25, cy + 6), (cx + 2, cy + 7)]
+        pygame.draw.polygon(surface, (232, 220, 186), left_page)
+        pygame.draw.polygon(surface, (214, 200, 164), right_page)
+        pygame.draw.polygon(surface, (132, 114, 82), left_page, 1)
+        pygame.draw.polygon(surface, (132, 114, 82), right_page, 1)
+
+        # Spine crease & hanging crimson ribbon bookmark
+        pygame.draw.line(surface, (86, 68, 44), (cx, cy - 7), (cx, cy + 8), 2)
+        ribbon = [(cx - 2, cy + 7), (cx + 1, cy + 7), (cx, cy + 14), (cx - 3, cy + 12)]
+        pygame.draw.polygon(surface, (188, 36, 48), ribbon)
+
+        # Tiny inked script lines & illuminated initial on the pages
+        pygame.draw.rect(surface, (176, 48, 42), (cx - 21, cy - 5, 4, 4))
+        for row_off in (-4, -1, 2):
+            pygame.draw.line(surface, (116, 100, 74), (cx - 15, cy + row_off), (cx - 5, cy + row_off), 1)
+            pygame.draw.line(surface, (116, 100, 74), (cx + 5, cy + row_off), (cx + 20, cy + row_off), 1)
+
+        # Rising glowing cyan & gold spell glyphs floating above the open pages
+        glyph_offsets = (-16, -6, 5, 15)
+        for idx, gx_off in enumerate(glyph_offsets):
+            rise = (tick // 2 + idx * 5) % 14
+            gx = cx + gx_off + (((tick // 4 + idx) % 3) - 1)
+            gy = cy - 9 - rise
+            color = COLOR_CYAN if (idx % 2 == 0) else COLOR_GOLD
+            pygame.draw.line(surface, color, (gx, gy - 2), (gx, gy + 2), 1)
+            pygame.draw.line(surface, color, (gx - 2, gy), (gx + 2, gy), 1)
+            if idx % 2 == 0:
+                surface.set_at((gx + 1, gy - 2), COLOR_GOLD)
+
     def _draw_frog_crest(
         self, surface: pygame.Surface, rect: pygame.Rect, tick: int
     ) -> None:
         if rect.width <= 0 or rect.height <= 0:
             return
-        body_w = max(10, rect.width - 12)
-        body_h = max(8, rect.height // 2)
-        body = pygame.Rect(0, 0, body_w, body_h)
-        body.center = (rect.centerx, rect.bottom - body_h // 2)
-        pygame.draw.ellipse(surface, (58, 132, 78), body)
-        pygame.draw.ellipse(surface, (92, 178, 108), body.inflate(-8, -6))
-        eye_y = body.top - 1
-        for side in (-1, 1):
-            eye_center = (body.centerx + side * body_w // 4, eye_y)
-            pygame.draw.circle(surface, (18, 30, 20), eye_center, 3)
-            pygame.draw.circle(surface, COLOR_GOLD, eye_center, 3, 1)
-            pupil_dx = (tick // 2) % 3 - 1
-            pygame.draw.circle(
-                surface, (240, 248, 240), (eye_center[0] + pupil_dx, eye_center[1] - 1), 1
-            )
-        pygame.draw.line(
-            surface,
-            (24, 40, 28),
-            (body.centerx - body_w // 4, body.centery + 1),
-            (body.centerx + body_w // 4, body.centery + 1),
-            1,
-        )
-        crown_y = rect.top
-        sparkle = (200 + tick * 3) % 56
-        crown = [
-            (rect.centerx - 8, crown_y + 8),
-            (rect.centerx - 5, crown_y + 1),
-            (rect.centerx - 1, crown_y + 6),
-            (rect.centerx + 3, crown_y),
-            (rect.centerx + 7, crown_y + 7),
+        self._draw_grimoire_crest(surface, rect.center, tick)
+
+    def _draw_knot_filigree(
+        self, surface: pygame.Surface, center: tuple[int, int], direction: int
+    ) -> None:
+        """Draw symmetrical pixel-art Celtic/arcane knotwork flanking the title."""
+        cx, cy = center
+        pts = [
+            (cx, cy - 6),
+            (cx + 8 * direction, cy),
+            (cx, cy + 6),
+            (cx - 8 * direction, cy),
         ]
-        pygame.draw.lines(surface, COLOR_GOLD, False, crown, 2)
-        pygame.draw.circle(
-            surface,
-            (255, 230, sparkle + 120),
-            (rect.centerx + 1, crown_y + 4),
-            1,
+        pygame.draw.polygon(surface, COLOR_GOLD, pts, 1)
+        pygame.draw.line(
+            surface, COLOR_GOLD, (cx + 8 * direction, cy), (cx + 22 * direction, cy), 1
         )
+        pygame.draw.circle(surface, COLOR_CYAN, (cx, cy), 2)
 
     def _draw_menu(
         self,
@@ -362,14 +491,24 @@ class MenuRenderer:
         bottom_band: int = SCREEN_H,
         tick: int = 0,
     ) -> dict[str, pygame.Rect]:
-        surface.fill(COLOR_BG)
         band = pygame.Rect(0, top_band, SCREEN_W, max(0, bottom_band - top_band))
-        self._draw_starfield(surface, band, tick)
-        self._draw_embers(surface, band, tick)
+        self._draw_dungeon_atmosphere(surface, band, tick)
         count = len(items)
         total_h = count * button_h + (count - 1) * gap
         band_h = bottom_band - top_band
         top = top_band + (band_h - total_h) // 2
+
+        if count > 0:
+            plaque = pygame.Rect(
+                (SCREEN_W - MENU_BUTTON_W) // 2 - 12,
+                top - 8,
+                MENU_BUTTON_W + 24,
+                total_h + 16,
+            )
+            pygame.draw.rect(surface, (16, 19, 28), plaque)
+            pygame.draw.rect(surface, COLOR_PANEL_BORDER, plaque, 1)
+            self._draw_corner_brackets(surface, plaque, color=COLOR_GOLD)
+
         rects: dict[str, pygame.Rect] = {}
         for idx, (label, action) in enumerate(items):
             y = top + idx * (button_h + gap)
@@ -413,29 +552,39 @@ class MenuRenderer:
         )
         self.title_button_rects = dict(rects)
 
-        pygame.draw.rect(surface, COLOR_PANEL, self.title_header_rect)
+        pygame.draw.rect(surface, (18, 21, 31), self.title_header_rect)
+        pygame.draw.line(
+            surface, COLOR_GOLD, (0, HEADER_H - 2), (SCREEN_W, HEADER_H - 2), 1
+        )
         pygame.draw.line(
             surface, COLOR_PANEL_BORDER, (0, HEADER_H - 1), (SCREEN_W, HEADER_H - 1), 1
         )
-        pygame.draw.rect(surface, COLOR_PANEL, self.title_footer_rect)
+        pygame.draw.rect(surface, (18, 21, 31), self.title_footer_rect)
         pygame.draw.line(
             surface, COLOR_PANEL_BORDER, (0, SCREEN_H - FOOTER_H), (SCREEN_W, SCREEN_H - FOOTER_H), 1
         )
 
         self._draw_starfield(surface, self.title_header_rect, tick)
-        self._draw_starfield(surface, self.title_footer_rect, tick + 5)
         self._draw_embers(surface, self.title_footer_rect, tick)
         self._draw_double_frame(surface, surface.get_rect())
         self._draw_corner_brackets(surface, self.title_header_rect)
         self._draw_corner_brackets(
             surface, self.title_footer_rect, color=COLOR_PANEL_BORDER
         )
-        crest = pygame.Rect(0, 0, 56, 30)
-        crest.center = (SCREEN_W // 2, 16)
-        self._draw_frog_crest(surface, crest, tick)
 
-        self._center_text(surface, "RANARAMA", 34, self.font_lg, COLOR_GOLD)
-        self._center_text(surface, "REMAKE", 58, self.font_sm, COLOR_TEXT)
+        # Centered open Grimoire crest emitting rising spell glyphs at the top of the header
+        self._draw_grimoire_crest(surface, (SCREEN_W // 2, 19), tick)
+
+        # Symmetrical knotwork filigree flanking the RANARAMA title
+        self._draw_knot_filigree(surface, (SCREEN_W // 2 - 86, 44), -1)
+        self._draw_knot_filigree(surface, (SCREEN_W // 2 + 86, 44), 1)
+
+        # Embossed gold RANARAMA title banner + glowing cyan REMAKE subtitle
+        self._center_text(surface, "RANARAMA", 35, self.font_lg, (8, 10, 16))
+        self._center_text(surface, "RANARAMA", 33, self.font_lg, COLOR_GOLD)
+        self._center_text(surface, "- REMAKE -", 57, self.font_sm, COLOR_CYAN)
+        self._center_text(surface, "ARCANE DUNGEON CRAWLER", 73, self.font_sm, COLOR_TEXT)
+
         return rects
 
     def draw_about(
@@ -614,8 +763,8 @@ class MenuRenderer:
         self.scoreboard_row_rects = []
 
         header = self.font_sm.render(
-            f"{'':<{SCOREBOARD_DAILY_SLOT}}{'#':>2}  {'SCORE':>6}  {'DIFFICULTY':<15} "
-            f"{'RESULT':<7} {'DEPTH':>5}  {'TIME':>6}  DATE",
+            f"{'':<{SCOREBOARD_DAILY_SLOT}}{'#':>2} {'PLAYER':<10} {'SCORE':>6} {'DIFFICULTY':<11} "
+            f"{'RESULT':<7} {'D':>2} {'TIME':>5} DATE",
             True,
             COLOR_DIM,
         )
@@ -635,10 +784,18 @@ class MenuRenderer:
             else:
                 pygame.draw.rect(surface, (20, 22, 32) if idx % 2 else (16, 18, 26), rect)
                 color = COLOR_TEXT
-            marker = "[DAILY] " if entry.is_daily else " " * SCOREBOARD_DAILY_SLOT
+            if entry.is_daily and entry.is_cheat:
+                marker = "[D+CHT] "
+            elif entry.is_daily:
+                marker = "[DAILY] "
+            elif entry.is_cheat:
+                marker = "[CHEAT] "
+            else:
+                marker = " " * SCOREBOARD_DAILY_SLOT
+            pname = (entry.player_name or "MERVYN")[:10]
             row = (
-                f"{marker}{idx + 1:>2}  {entry.score:>6}  {entry.difficulty[:15]:<15} "
-                f"{entry.outcome[:7]:<7} {entry.depth:>5}  {entry.clear_time:>6.1f}  {entry.date}"
+                f"{marker}{idx + 1:>2} {pname:<10} {entry.score:>6} {entry.difficulty[:11]:<11} "
+                f"{entry.outcome[:7]:<7} {entry.depth:>2} {entry.clear_time:>5.1f} {entry.date}"
             )
             img = self.font_sm.render(row, True, color)
             surface.blit(img, (rect.x + 6, rect.centery - img.get_height() // 2))
@@ -666,6 +823,104 @@ class MenuRenderer:
         if current:
             lines.append(current)
         return lines
+
+    def _grimoire_entry_artwork(
+        self, section_title: str, entry_label: str, tick: int
+    ) -> pygame.Surface | None:
+        """Build a 36x36 pixel-art illustration for a Grimoire entry."""
+        sec = section_title.upper()
+        lbl = entry_label.upper()
+        frame = (tick // 8) % 4
+
+        if sec == "MINIONS":
+            archetype_map = {
+                "CURSED SKULL": "skull",
+                "BOG SLIME": "blob",
+                "WHIRLING DISC": "blade",
+                "BONE ARCHER": "archer",
+                "GRAVE WRAITH": "wraith",
+                "CAVE BAT": "bat",
+                "IRON GOLEM": "golem",
+                "PLAGUE RAT": "rat",
+            }
+            arch = archetype_map.get(lbl, "skull")
+            frames = self._sprites.get_enemy_frames(arch)
+            raw = frames[frame % len(frames)].copy()
+            scaled = pygame.transform.scale(raw, (34, 34))
+            return scaled
+
+        if sec == "WARLOCKS":
+            tier = 3 if "NECROMANCER" in lbl else 1
+            frames = self._sprites.get_warlock_frames(tier=tier)
+            return pygame.transform.scale(frames[frame % len(frames)], (34, 34))
+
+        if sec == "GLYPHS":
+            glyph = self._sprites.get_glyph_sprite(lbl, used=False, frame=frame)
+            return pygame.transform.scale(glyph, (34, 34))
+
+        if sec == "RUNES":
+            rune_color = lbl.split()[0]
+            rune = self._sprites.get_rune_sprite(rune_color)
+            return pygame.transform.scale(rune, (32, 32))
+
+        if sec == "SCHOOLS":
+            canvas = pygame.Surface((36, 36), pygame.SRCALPHA)
+            if lbl == "POWER":
+                crystal = pygame.transform.scale(
+                    self._sprites.get_crystal_sprite(), (28, 28)
+                )
+                canvas.blit(crystal, (4, 4))
+                pygame.draw.circle(canvas, COLOR_GOLD, (18, 18), 16, 1)
+            elif lbl == "OFFENCE":
+                bolt = pygame.transform.scale(
+                    self._sprites.get_projectile_sprite(tier=4, frame=frame), (30, 30)
+                )
+                canvas.blit(bolt, (3, 3))
+            elif lbl == "DEFENCE":
+                shield = [
+                    (18, 4),
+                    (30, 9),
+                    (28, 22),
+                    (18, 32),
+                    (8, 22),
+                    (6, 9),
+                ]
+                pygame.draw.polygon(canvas, (36, 88, 128), shield)
+                pygame.draw.polygon(canvas, COLOR_CYAN, shield, 2)
+                pygame.draw.line(canvas, COLOR_GOLD, (18, 8), (18, 28), 2)
+                pygame.draw.line(canvas, COLOR_GOLD, (10, 16), (26, 16), 2)
+            else:  # EFFECT
+                flash = pygame.transform.scale(
+                    self._sprites.get_cast_flash(tier=3), (32, 32)
+                )
+                rune = pygame.transform.scale(
+                    self._sprites.get_rune_sprite("GREEN"), (20, 20)
+                )
+                canvas.blit(flash, (2, 2))
+                canvas.blit(rune, (8, 8))
+            return canvas
+
+        return None
+
+    def _draw_grimoire_specimen(
+        self,
+        surface: pygame.Surface,
+        box: pygame.Rect,
+        artwork: pygame.Surface,
+        tick: int,
+    ) -> None:
+        """Render an ornate arcane specimen frame containing entry pixel art."""
+        pygame.draw.rect(surface, (14, 18, 28), box)
+        inner = box.inflate(-4, -4)
+        pygame.draw.rect(surface, (24, 32, 46), inner)
+        pygame.draw.rect(surface, COLOR_GOLD, box, 1)
+        pygame.draw.rect(surface, COLOR_CYAN, inner, 1)
+        for cx in (box.left + 1, box.right - 3):
+            for cy in (box.top + 1, box.bottom - 3):
+                pygame.draw.rect(surface, COLOR_GOLD, (cx, cy, 2, 2))
+        bob = -1 if ((tick // 12) % 2 == 1) else 0
+        art_rect = artwork.get_rect(center=(box.centerx, box.centery + bob))
+        surface.blit(artwork, art_rect)
 
     def draw_grimoire(
         self,
@@ -742,11 +997,20 @@ class MenuRenderer:
         pygame.draw.rect(surface, COLOR_PANEL, panel)
         pygame.draw.rect(surface, COLOR_PANEL_BORDER, panel, 1)
         selected = entries[entry_sel]
+        artwork = self._grimoire_entry_artwork(section.title, selected.label, tick)
+        specimen_box: pygame.Rect | None = None
+        if artwork is not None:
+            specimen_box = pygame.Rect(panel.right - 60, panel.y + 10, 48, 48)
+            self._draw_grimoire_specimen(surface, specimen_box, artwork, tick)
+
         title_img = self.font_md.render(selected.label, True, COLOR_GOLD)
         surface.blit(title_img, (panel.x + 12, panel.y + 10))
         detail_color = COLOR_TEXT
         y = panel.y + 40
-        for line in self._wrap_text(selected.detail, self.font_sm, panel.width - 24):
+        text_width = (
+            panel.width - 78 if specimen_box is not None else panel.width - 24
+        )
+        for line in self._wrap_text(selected.detail, self.font_sm, text_width):
             img = self.font_sm.render(line, True, detail_color)
             surface.blit(img, (panel.x + 12, y))
             y += img.get_height() + 4
@@ -774,9 +1038,12 @@ class MenuRenderer:
         difficulty_label: str,
         score_index: int | None,
         daily_label: str | None = None,
+        player_name: str = "",
+        is_cheat: bool = False,
+        tick: int = 0,
     ) -> dict[str, pygame.Rect]:
         surface.fill(COLOR_BG)
-        panel = pygame.Rect(110, 44, 420, 200)
+        panel = pygame.Rect(110, 36, 420, 220)
         pygame.draw.rect(surface, COLOR_PANEL, panel)
         pygame.draw.rect(surface, COLOR_GOLD, panel, 2)
 
@@ -784,7 +1051,7 @@ class MenuRenderer:
         self._center_text(
             surface,
             "VICTORY" if win else "DEFEAT",
-            60,
+            48,
             self.font_lg,
             (96, 232, 136) if win else (232, 64, 96),
         )
@@ -795,13 +1062,27 @@ class MenuRenderer:
             f"FINAL SCORE: {final_score:06d}",
         ]
         for i, line in enumerate(lines):
-            self._center_text(surface, line, 104 + i * 22, self.font_md, COLOR_TEXT)
+            self._center_text(surface, line, 86 + i * 20, self.font_md, COLOR_TEXT)
+
+        cursor = "_" if ((tick // 18) % 2 == 0) else " "
+        shown_name = player_name if player_name else "MERVYN"
+        self._center_text(
+            surface,
+            f"PLAYER: {shown_name}{cursor}  [TYPE TO EDIT]",
+            148,
+            self.font_sm,
+            COLOR_CYAN,
+        )
         if score_index is not None:
             self._center_text(
-                surface, f"NEW HIGH SCORE - RANK {score_index + 1}", 176, self.font_sm, COLOR_GOLD
+                surface, f"NEW HIGH SCORE - RANK {score_index + 1}", 170, self.font_sm, COLOR_GOLD
             )
         if daily_label is not None:
-            self._center_text(surface, daily_label, 196, self.font_sm, COLOR_CYAN)
+            self._center_text(surface, daily_label, 190, self.font_sm, COLOR_CYAN)
+        if is_cheat:
+            self._center_text(
+                surface, "[CHEAT MODE RUN - RECORDED AS CHEAT]", 210, self.font_sm, (248, 120, 96)
+            )
 
         specs = (
             ("scoreboard", "SCOREBOARD"),

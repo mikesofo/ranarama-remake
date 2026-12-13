@@ -58,10 +58,14 @@ from src.core.save_system import (
 )
 from src.core.scoreboard import (
     DEFAULT_SCORES_PATH,
+    MAX_PLAYER_NAME_LEN,
     HighScoreEntry,
+    default_player_name,
     load_high_scores,
     record_high_score,
     reset_high_scores,
+    sanitize_player_name,
+    update_high_score_name,
 )
 from src.core.settings import (
     DEFAULT_SETTINGS_PATH,
@@ -261,12 +265,17 @@ class GameApp:
         self.grimoire_entry_sel = 0
         self._grimoire_return_mode = "TITLE"
         self.word_editor: RitualWordEditor | None = None
+        self.player_name: str = default_player_name()
         self.last_score_index: int | None = None
         self.last_score_entry: HighScoreEntry | None = None
         self.run_time = 0.0
         self._run_recorded = False
         self.is_practice = False
         self.is_daily: bool = False
+        self.is_cheat: bool = False
+        self.cheat_god_mode: bool = False
+        self.show_cheat_help: bool = False
+        self._cheat_buffer: str = ""
         self.daily_label: str | None = None
         self._run_date: date = date.today()
         self.practice_spell_idx = 0
@@ -583,7 +592,7 @@ class GameApp:
             flags = pygame.SCALED | pygame.RESIZABLE
         elif mode == "FULLSCREEN":
             size = (LOGICAL_W, LOGICAL_H)
-            flags = pygame.FULLSCREEN
+            flags = pygame.FULLSCREEN | pygame.SCALED
         else:
             size = (LOGICAL_W, LOGICAL_H)
             flags = pygame.SCALED | pygame.RESIZABLE
@@ -623,6 +632,23 @@ class GameApp:
     def _step_volume(value: float, delta: int) -> float:
         return max(0.0, min(1.0, round((float(value) + 0.1 * delta) * 10) / 10))
 
+    def _effective_power_regen(self) -> bool:
+        tier = tier_for(self.difficulty)
+        return bool(self.settings.power_regen and tier.allow_power_regen)
+
+    def _sync_power_regen(self) -> None:
+        if hasattr(self, "loadout"):
+            self.loadout.allow_power_regen = self._effective_power_regen()
+
+    def _allowed_travel_levels(self) -> list[int]:
+        total = len(self.levels)
+        at_spawn_stair = self.player.room_coord == self.current_level.spawn_coord
+        allowed: list[int] = []
+        for lvl in range(total):
+            if lvl == self.current_level_idx or at_spawn_stair and lvl == self.current_level_idx - 1 or not at_spawn_stair and lvl == self.current_level_idx + 1:
+                allowed.append(lvl)
+        return allowed
+
     def _cycle_difficulty(self, delta: int) -> None:
         keys = [tier.key for tier in DIFFICULTIES]
         try:
@@ -631,6 +657,7 @@ class GameApp:
             idx = 0
         self.settings.difficulty = keys[(idx + delta) % len(keys)]
         self.difficulty = self.settings.difficulty
+        self._sync_power_regen()
         self._persist_settings()
 
     def _cycle_ritual_word(self, delta: int) -> None:
@@ -674,6 +701,12 @@ class GameApp:
             self._cycle_difficulty(delta)
         elif action == "ritual_word":
             self._cycle_ritual_word(delta)
+        elif action == "power_regen":
+            if not tier_for(self.settings.difficulty).allow_power_regen:
+                self.sound.play_sfx("player_hurt")
+                return
+            self.settings.power_regen = not self.settings.power_regen
+            self._sync_power_regen()
         elif action == "screen_flash":
             self.settings.screen_flash = not self.settings.screen_flash
             self.screen_flash = self.settings.screen_flash
@@ -784,6 +817,11 @@ class GameApp:
         self._minion_hit_until: dict[int, int] = {}
         self._gen_hit_until: dict[int, int] = {}
         self.muzzle_flash_until = 0
+        self._effect_bolts: list[tuple[float, float, float, float, tuple[int, int, int], float]] = []
+        self._effect_rings: list[tuple[float, float, float, float, tuple[int, int, int], float]] = []
+        self._screen_flash_color: tuple[int, int, int] = (255, 255, 255)
+        self._screen_flash_timer: float = 0.0
+        self._screen_flash_duration: float = 0.25
         self.player_moving = False
         self.facing = "S"
         self.status_banner = ""
@@ -825,6 +863,7 @@ class GameApp:
         self.loadout = EnergyLoadoutState(
             spells_db=self.spells_db,
             health_multiplier=tier_for(self.difficulty).health_multiplier,
+            allow_power_regen=self._effective_power_regen(),
         )
         self.player = PlayerSimState(room_coord=self.current_level.spawn_coord)
         self.run_time = 0.0
@@ -833,6 +872,10 @@ class GameApp:
         self.last_score_entry = None
         self.is_practice = False
         self.is_daily = False
+        self.is_cheat = False
+        self.cheat_god_mode = False
+        self.show_cheat_help = False
+        self._cheat_buffer = ""
         self.daily_label = None
         self._run_date = date.today()
         self.practice_spell_idx = 0
@@ -991,7 +1034,7 @@ class GameApp:
     def _handle_pause_key(self, event: pygame.event.Event) -> None:
         key = event.key
         items = self._pause_items()
-        if key == pygame.K_ESCAPE:
+        if key in (pygame.K_ESCAPE, pygame.K_p, pygame.K_PAUSE):
             self._close_pause()
         elif key == pygame.K_UP:
             self.pause_sel = (self.pause_sel - 1) % len(items)
@@ -1025,7 +1068,91 @@ class GameApp:
             difficulty_label=tier.label,
             score_index=self.last_score_index,
             daily_label=self.daily_label,
+            player_name=self.player_name,
+            is_cheat=self.is_cheat,
+            tick=self.ui_tick,
         )
+
+    def _handle_cheat_code(self, event: pygame.event.Event) -> bool:
+        """Listen for typed retro cheat codes (MERVYN, RUNES, BANISH, MAXOUT) in EXPLORE/RITUAL/MINIMAP."""
+        if self.mode not in ("EXPLORE", "RITUAL", "MINIMAP"):
+            return False
+        ch = getattr(event, "unicode", "")
+        if not ch or not ch.isalpha():
+            return False
+        self._cheat_buffer = (self._cheat_buffer + ch.upper())[-16:]
+
+        if self._cheat_buffer.endswith(("MERVYN", "GODMODE")):
+            self._cheat_buffer = ""
+            if self.mode == "MINIMAP":
+                self.mode = "EXPLORE"
+                self._sync_audio_track()
+            self.is_cheat = True
+            self.cheat_god_mode = not self.cheat_god_mode
+            if self.cheat_god_mode:
+                self.player.invuln_timer = 9999.0
+                self.loadout.current_energy = self.loadout.max_energy
+                self._set_banner("CHEAT: MERVYN INVULNERABLE ON")
+            else:
+                self.player.invuln_timer = 0.0
+                self._set_banner("CHEAT: MERVYN INVULNERABLE OFF")
+            self.sound.play_sfx("glyph_activate")
+            return True
+
+        if self._cheat_buffer.endswith(("RUNES", "ARCANA")):
+            was_runes = self._cheat_buffer.endswith("RUNES")
+            self._cheat_buffer = ""
+            if self.mode == "MINIMAP":
+                self.mode = "EXPLORE"
+                self._sync_audio_track()
+            if was_runes:
+                # Undo the trailing 'S' key mute toggle so RUNES leaves audio state intact
+                self.sound.toggle_mute()
+            self.is_cheat = True
+            for r_key in ("RED", "BLUE", "GREEN", "GOLD"):
+                self.player.runes[r_key] = self.player.runes.get(r_key, 0) + 10
+            self.sound.play_sfx("pickup_item")
+            self._set_banner("CHEAT: +10 ALL RUNES")
+            return True
+
+        if self._cheat_buffer.endswith("BANISH"):
+            self._cheat_buffer = ""
+            if self.mode == "MINIMAP":
+                self.mode = "EXPLORE"
+                self._sync_audio_track()
+            self.is_cheat = True
+            if self.mode == "RITUAL" and self.ritual is not None:
+                self._resolve_ritual_win()
+                self._set_banner("CHEAT: RITUAL BANISHED")
+            else:
+                room = self.current_level.rooms[self.player.room_coord]
+                room.minions.clear()
+                room.generators.clear()
+                if room.warlock is not None and not room.warlock.defeated:
+                    room.warlock.defeated = True
+                self.projectiles.clear()
+                self.sound.play_sfx("glyph_activate")
+                self._set_banner("CHEAT: ROOM BANISHED")
+                if self.total_remaining_warlocks == 0:
+                    self._record_run_score("VICTORY")
+                    self.mode = "VICTORY"
+            return True
+
+        if self._cheat_buffer.endswith(("MAXOUT", "GRIMOIRE")):
+            self._cheat_buffer = ""
+            if self.mode == "MINIMAP":
+                self.mode = "EXPLORE"
+                self._sync_audio_track()
+            self.is_cheat = True
+            for spell_id, spell in self.spells_db.items():
+                if int(spell.get("tier", 1)) == 8:
+                    self.loadout.equip_spell(spell_id)
+            self.loadout.current_energy = self.loadout.max_energy
+            self.sound.play_sfx("glyph_activate")
+            self._set_banner("CHEAT: MAX TIER 8 SPELLS")
+            return True
+
+        return False
 
     def _handle_mouse(self, event: pygame.event.Event) -> None:
         if getattr(event, "button", 0) != 1:
@@ -1036,6 +1163,11 @@ class GameApp:
             rects = self.menu.draw_title(
                 self.screen, items, self.title_sel, self.seed_input, tick=self.ui_tick
             )
+            _, roll_rect = self._title_seed_rects()
+            if roll_rect.collidepoint(pos):
+                self.seed_input = str(random.randint(1000, 999999))
+                self.sound.play_sfx("glyph_activate")
+                return
             for idx, (_label, action) in enumerate(items):
                 if rects[action].collidepoint(pos):
                     self.title_sel = idx
@@ -1194,8 +1326,39 @@ class GameApp:
 
         key = event.key
 
+        mods = getattr(event, "mod", 0)
         if key == pygame.K_F11:
             self._cycle_display_mode()
+            return
+
+        if key in (pygame.K_RETURN, pygame.K_KP_ENTER) and (mods & pygame.KMOD_ALT):
+            if self.settings.display_mode == "FULLSCREEN":
+                self.settings.display_mode = "2X"
+            else:
+                self.settings.display_mode = "FULLSCREEN"
+            self._apply_display_mode()
+            self._persist_settings()
+            return
+        if (
+            self.mode in ("EXPLORE", "RITUAL")
+            and key == pygame.K_F4
+            and (mods & pygame.KMOD_LCTRL)
+            and (mods & pygame.KMOD_SHIFT)
+        ):
+            self.show_cheat_help = not self.show_cheat_help
+            self.sound.play_sfx("glyph_activate")
+            return
+
+        if (
+            self.show_cheat_help
+            and self.mode in ("EXPLORE", "RITUAL")
+            and key in (pygame.K_ESCAPE, pygame.K_RETURN, pygame.K_SPACE)
+        ):
+            self.show_cheat_help = False
+            self.sound.play_sfx("glyph_activate")
+            return
+
+        if self._handle_cheat_code(event):
             return
 
         if self.mode == "OPTIONS":
@@ -1237,13 +1400,36 @@ class GameApp:
             return
 
         if self.mode in ("GAME_OVER", "VICTORY"):
-            if key in (pygame.K_RETURN, pygame.K_SPACE):
+            if key == pygame.K_RETURN:
                 self._enter_title()
             elif key == pygame.K_ESCAPE:
                 self.request_exit()
+            elif key == pygame.K_BACKSPACE:
+                self.player_name = self.player_name[:-1]
+                final_name = sanitize_player_name(self.player_name) or default_player_name()
+                if self.last_score_entry is not None:
+                    self.last_score_entry.player_name = final_name
+                update_high_score_name(self.scores_path, self.last_score_index, final_name)
+            else:
+                ch = getattr(event, "unicode", "")
+                if (
+                    ch
+                    and (ch.isalnum() or ch in ("_", "-"))
+                    and len(self.player_name) < MAX_PLAYER_NAME_LEN
+                ):
+                    self.player_name += ch.upper()
+                    final_name = sanitize_player_name(self.player_name) or default_player_name()
+                    if self.last_score_entry is not None:
+                        self.last_score_entry.player_name = final_name
+                    update_high_score_name(
+                        self.scores_path, self.last_score_index, final_name
+                    )
             return
 
-        if key == pygame.K_ESCAPE and self.mode in ("EXPLORE", "RITUAL"):
+        if key in (pygame.K_ESCAPE, pygame.K_p, pygame.K_PAUSE) and self.mode in (
+            "EXPLORE",
+            "RITUAL",
+        ):
             self._open_pause()
             return
 
@@ -1309,17 +1495,50 @@ class GameApp:
             return
 
         if self.mode == "TRAVEL":
+            allowed = self._allowed_travel_levels()
             if key == pygame.K_ESCAPE:
                 self.mode = "EXPLORE"
             elif key in (pygame.K_UP, pygame.K_w):
-                self.travel_sel_idx = (self.travel_sel_idx - 1) % len(self.levels)
+                if self.travel_sel_idx not in allowed and allowed:
+                    self.travel_sel_idx = allowed[0]
+                pos = allowed.index(self.travel_sel_idx)
+                self.travel_sel_idx = allowed[(pos - 1) % len(allowed)]
             elif key in (pygame.K_DOWN, pygame.K_s):
-                self.travel_sel_idx = (self.travel_sel_idx + 1) % len(self.levels)
+                if self.travel_sel_idx not in allowed and allowed:
+                    self.travel_sel_idx = allowed[0]
+                pos = allowed.index(self.travel_sel_idx)
+                self.travel_sel_idx = allowed[(pos + 1) % len(allowed)]
             elif key in (pygame.K_e, pygame.K_RETURN):
+                if self.travel_sel_idx not in allowed:
+                    self.sound.play_sfx("player_hurt")
+                    self._set_banner("STAIRS ONLY REACH ADJACENT LEVELS")
+                    return
+                prev_idx = self.current_level_idx
                 self.current_level_idx = self.travel_sel_idx
-                self.player.room_coord = self.current_level.spawn_coord
-                self.player.x = PLAYFIELD_W * 0.5
-                self.player.y = PLAYFIELD_H * 0.5
+                dest_level = self.current_level
+                dest_coord = dest_level.spawn_coord
+                if self.travel_sel_idx < prev_idx:
+                    descent_rooms = [
+                        c
+                        for c, r in dest_level.rooms.items()
+                        if c != dest_level.spawn_coord
+                        and any(g.glyph_type == "TRAVEL" for g in r.glyphs)
+                    ]
+                    if descent_rooms:
+                        dest_coord = descent_rooms[0]
+                dest_room = dest_level.rooms[dest_coord]
+                dest_room.explored = True
+                self.player.room_coord = dest_coord
+                stair = next(
+                    (g for g in dest_room.glyphs if g.glyph_type == "TRAVEL"),
+                    None,
+                )
+                if stair is not None:
+                    self.player.x = stair.x
+                    self.player.y = stair.y
+                else:
+                    self.player.x = PLAYFIELD_W * 0.5
+                    self.player.y = PLAYFIELD_H * 0.5
                 self.projectiles.clear()
                 self.sound.play_sfx("glyph_activate")
                 self._refresh_minimap()
@@ -1358,8 +1577,19 @@ class GameApp:
                         self.travel_sel_idx = self.current_level_idx
                         self.mode = res.open_overlay
         elif key in (pygame.K_x, pygame.K_LSHIFT, pygame.K_RSHIFT):
+            old_room = self.current_level.rooms[self.player.room_coord]
+            old_px, old_py = self.player.x, self.player.y
+            target_minions = [(m.x, m.y) for m in old_room.minions if m.alive]
+            target_gens = [(g.x, g.y) for g in old_room.generators if g.alive]
+            eff_spell = self.loadout.get_spell("effect")
+            special = str(eff_spell.get("special", ""))
             msg = cast_active_effect_spell(self.current_level, self.player, self.loadout, self.rng)
-            self.sound.play_sfx("spell_cast")
+            if msg == "INSUFFICIENT_ENERGY":
+                self.sound.play_sfx("player_hurt")
+            else:
+                self._trigger_effect_spell_fx(
+                    special, old_px, old_py, target_minions, target_gens
+                )
             self._set_banner(msg.upper())
 
     def _load_saved_run(self) -> bool:
@@ -1387,6 +1617,7 @@ class GameApp:
         self.last_score_index = None
         self.last_score_entry = None
         self.facing = self._facing_name(self.player.facing_x, self.player.facing_y)
+        self._sync_power_regen()
         self.mode = "EXPLORE"
         self.sound.play_sfx("glyph_activate")
         self._sync_audio_track()
@@ -1414,6 +1645,7 @@ class GameApp:
             self.status_timer = max(0.0, self.status_timer - dt)
         self._update_particles(dt)
         self._update_popups(dt)
+        self._update_effect_fx(dt)
 
         if self.mode in ("TITLE", "GAME_OVER", "VICTORY", "OPTIONS", "SCOREBOARD", "GRIMOIRE", "ABOUT"):
             return
@@ -1429,6 +1661,9 @@ class GameApp:
         if self.mode != "EXPLORE":
             return
 
+        if self.cheat_god_mode:
+            self.player.invuln_timer = max(self.player.invuln_timer, 1.0)
+            self.loadout.current_energy = self.loadout.max_energy
         self.aura = determine_aura(self.loadout)
         self.player.speed_multiplier = self.aura.speed_multiplier
         self.loadout.drain_multiplier = self.aura.drain_multiplier
@@ -1450,6 +1685,7 @@ class GameApp:
 
         weapon_stats = self.loadout.get_spell("offensive")
         p_tier = int(weapon_stats["tier"])
+        active_def_tier = int(self.loadout.get_spell("defensive").get("tier", 1))
         prev_proj = [(p.x, p.y) for p in self.projectiles]
         events = step_room_simulation(
             level=self.current_level,
@@ -1463,8 +1699,11 @@ class GameApp:
             dt=dt,
             practice=self.is_practice,
             score_multiplier=self.combo.multiplier,
+            defensive_tier=active_def_tier,
         )
 
+        if events.room_changed:
+            self.sound.play_sfx("room_jump")
         if (
             self.player.room_coord != self._minimap_coord
             or self.minimap.level_index != self.current_level_idx
@@ -1613,6 +1852,8 @@ class GameApp:
             clear_time=round(self.run_time, 2),
             date=self._run_date.isoformat(),
             is_daily=self.is_daily,
+            is_cheat=self.is_cheat,
+            player_name=sanitize_player_name(self.player_name) or default_player_name(),
         )
         _scores, index = record_high_score(
             self.scores_path, entry, is_practice=self.is_practice
@@ -2215,7 +2456,7 @@ class GameApp:
         for tx, ty, _phase in self._torch_positions(room):
             sources.append((int(tx), int(ty), LIGHT_POOL_RADII["sconce"], LIGHT_WARM))
         for glyph in room.glyphs:
-            if not glyph.used:
+            if not glyph.used and glyph.glyph_type != "TRAVEL":
                 sources.append(
                     (int(glyph.x), int(glyph.y), LIGHT_POOL_RADII["glyph"], LIGHT_WARM)
                 )
@@ -2239,6 +2480,129 @@ class GameApp:
                 special_flags=pygame.BLEND_RGBA_ADD,
             )
 
+
+    def _trigger_screen_flash(self, color: tuple[int, int, int], duration: float = 0.25) -> None:
+        self._screen_flash_color = color
+        self._screen_flash_duration = max(0.05, duration)
+        self._screen_flash_timer = self._screen_flash_duration
+
+    def _trigger_effect_spell_fx(
+        self,
+        special: str,
+        old_px: float,
+        old_py: float,
+        target_minions: list[tuple[float, float]],
+        target_gens: list[tuple[float, float]],
+    ) -> None:
+        px, py = self.player.x, self.player.y
+        if special == "random_room_teleport":
+            self.sound.play_sfx("room_jump")
+            self._spawn_burst(old_px, old_py, (180, 120, 255), count=16, speed=110.0, life=0.45)
+            self._spawn_burst(px, py, (96, 232, 255), count=18, speed=120.0, life=0.50)
+            self._effect_rings.append((px, py, 8.0, 44.0, (140, 210, 255), 0.35))
+            return
+
+        self.sound.play_sfx("spell_cast")
+        if special == "reveal_secret_doors":
+            self._spawn_burst(px, py, (248, 216, 64), count=16, speed=95.0, life=0.45)
+            self._effect_rings.append((px, py, 10.0, 56.0, (248, 216, 64), 0.40))
+        elif special == "show_warlocks_on_map":
+            self._spawn_burst(px, py, (72, 224, 248), count=16, speed=95.0, life=0.45)
+            self._effect_rings.append((px, py, 10.0, 56.0, (72, 224, 248), 0.40))
+        elif special == "summon_familiar":
+            self._spawn_burst(px, py, (255, 112, 48), count=20, speed=115.0, life=0.55)
+            self._effect_rings.append((px, py, 8.0, 46.0, (255, 164, 64), 0.40))
+            self._spawn_popup(px, py - 20.0, "DEMON", (255, 132, 64))
+        elif special == "flee_minions":
+            self._trigger_screen_flash((168, 88, 248), 0.22)
+            self._effect_rings.append((px, py, 12.0, 130.0, (192, 112, 255), 0.55))
+            self._spawn_burst(px, py, (192, 112, 255), count=20, speed=120.0, life=0.50)
+            for mx, my in target_minions:
+                self._spawn_burst(mx, my, (192, 112, 255), count=8, speed=75.0, life=0.40)
+        elif special == "room_aoe_damage_120":
+            self.sound.play_sfx("enemy_defeat")
+            self._trigger_screen_flash((120, 232, 255), 0.24)
+            self._effect_rings.append((px, py, 10.0, 95.0, (120, 236, 255), 0.40))
+            if target_minions:
+                for mx, my in target_minions:
+                    self._effect_bolts.append((px, py - 4.0, mx, my, (140, 242, 255), 0.35))
+                    self._spawn_burst(mx, my, (160, 248, 255), count=14, speed=125.0, life=0.45)
+            else:
+                for i in range(6):
+                    ang = i * (math.tau / 6.0)
+                    tx = px + math.cos(ang) * 75.0
+                    ty = py + math.sin(ang) * 75.0
+                    self._effect_bolts.append((px, py - 4.0, tx, ty, (140, 242, 255), 0.32))
+        elif special == "room_aoe_damage_250_nests":
+            self.sound.play_sfx("enemy_defeat")
+            self._trigger_screen_flash((255, 140, 40), 0.30)
+            self._effect_rings.append((px, py, 12.0, 160.0, (255, 152, 48), 0.50))
+            targets = target_minions + target_gens
+            if not targets:
+                targets = [
+                    (px + math.cos(i * math.tau / 8.0) * 85.0, py + math.sin(i * math.tau / 8.0) * 65.0)
+                    for i in range(8)
+                ]
+            for tx, ty in targets:
+                self._spawn_burst(tx, ty, (255, 128, 36), count=18, speed=135.0, life=0.55)
+                self._effect_rings.append((tx, ty, 6.0, 34.0, (255, 204, 72), 0.40))
+        elif special == "clear_room_and_reveal_level":
+            self.sound.play_sfx("enemy_defeat")
+            self._trigger_screen_flash((255, 76, 56), 0.40)
+            self._effect_rings.append((px, py, 14.0, 240.0, (255, 96, 64), 0.65))
+            self._effect_rings.append((px, py, 8.0, 175.0, (255, 216, 96), 0.55))
+            burst_pts = target_minions + target_gens + [
+                (PLAYFIELD_W * 0.25, PLAYFIELD_H * 0.30),
+                (PLAYFIELD_W * 0.75, PLAYFIELD_H * 0.30),
+                (PLAYFIELD_W * 0.25, PLAYFIELD_H * 0.70),
+                (PLAYFIELD_W * 0.75, PLAYFIELD_H * 0.70),
+                (PLAYFIELD_W * 0.50, PLAYFIELD_H * 0.50),
+            ]
+            for bx, by in burst_pts:
+                self._spawn_burst(bx, by, (255, 96, 56), count=20, speed=150.0, life=0.65)
+                self._effect_rings.append((bx, by, 6.0, 42.0, (255, 208, 88), 0.45))
+
+    def _update_effect_fx(self, dt: float) -> None:
+        if self._screen_flash_timer > 0.0:
+            self._screen_flash_timer = max(0.0, self._screen_flash_timer - dt)
+        self._effect_bolts = [
+            (x1, y1, x2, y2, col, ttl - dt)
+            for x1, y1, x2, y2, col, ttl in self._effect_bolts
+            if ttl - dt > 0.0
+        ]
+        self._effect_rings = [
+            (cx, cy, r + ((max_r - r) * min(1.0, dt * 6.5)), max_r, col, ttl - dt)
+            for cx, cy, r, max_r, col, ttl in self._effect_rings
+            if ttl - dt > 0.0
+        ]
+
+    def _draw_effect_fx(self) -> None:
+        for cx, cy, r, _max_r, col, ttl in self._effect_rings:
+            rad = max(2, int(r))
+            alpha = max(30, min(220, int(ttl * 360)))
+            surf = pygame.Surface((rad * 2 + 4, rad * 2 + 4), pygame.SRCALPHA)
+            pygame.draw.circle(surf, (*col, alpha), (rad + 2, rad + 2), rad, 2)
+            self.screen.blit(surf, (int(cx) - rad - 2, int(cy) - rad - 2))
+
+        for x1, y1, x2, y2, col, _ttl in self._effect_bolts:
+            segments = 6
+            pts: list[tuple[int, int]] = [(int(x1), int(y1))]
+            for i in range(1, segments):
+                t = i / segments
+                bx = x1 + (x2 - x1) * t + self.rng.uniform(-7.0, 7.0)
+                by = y1 + (y2 - y1) * t + self.rng.uniform(-7.0, 7.0)
+                pts.append((int(bx), int(by)))
+            pts.append((int(x2), int(y2)))
+            pygame.draw.lines(self.screen, col, False, pts, 3)
+            pygame.draw.lines(self.screen, (255, 255, 255), False, pts, 1)
+
+        if self._screen_flash_timer > 0.0:
+            ratio = self._screen_flash_timer / max(0.05, self._screen_flash_duration)
+            alpha = max(0, min(115, int(115 * ratio)))
+            flash = pygame.Surface((int(PLAYFIELD_W), int(PLAYFIELD_H)), pygame.SRCALPHA)
+            flash.fill((*self._screen_flash_color, alpha))
+            self.screen.blit(flash, (0, 0))
+
     def _draw_aura_rings(self) -> None:
         """Translucent tier-tinted rings pulsing around the player."""
         if not self.aura.active:
@@ -2258,6 +2622,90 @@ class GameApp:
         self.screen.blit(
             overlay, (int(self.player.x) - center, int(self.player.y) - center)
         )
+
+    def _draw_defensive_shield(self) -> None:
+        """Render a visible arcane shield barrier around Mervyn based on equipped Defensive spell."""
+        def_spell = self.loadout.get_spell("defensive")
+        tier = max(1, min(8, int(def_spell.get("tier", 1))))
+        base = self._tier_color(tier)
+        size = 72
+        center = size // 2
+        overlay = pygame.Surface((size, size), pygame.SRCALPHA)
+        pulse = math.sin((self.ticks % 48) / 48.0 * math.tau)
+        radius = int(16 + min(4, tier // 2) + pulse * 1.5)
+        hit_flash = self.player.invuln_timer > 0.0 and not self.cheat_god_mode
+        fill_alpha = 52 if hit_flash else (16 + tier * 3)
+        ring_alpha = 210 if hit_flash else (95 + tier * 12)
+        pygame.draw.circle(overlay, (*base, fill_alpha), (center, center), radius)
+        pygame.draw.circle(overlay, (*base, ring_alpha), (center, center), radius, 2)
+        if tier >= 3:
+            nodes = min(6, 2 + tier // 2)
+            spin = self.ticks * 0.06
+            for i in range(nodes):
+                ang = spin + i * (math.tau / nodes)
+                nx = int(center + math.cos(ang) * radius)
+                ny = int(center + math.sin(ang) * radius)
+                pygame.draw.circle(overlay, (255, 248, 210, 220), (nx, ny), 2)
+        self.screen.blit(
+            overlay, (int(self.player.x) - center, int(self.player.y) - center - 4)
+        )
+
+    def _draw_demon_familiar(self) -> None:
+        """Render the bound Demon imp orbiting Mervyn while active."""
+        if self.player.demon_timer <= 0.0:
+            return
+        ang = self.ticks * 0.09
+        dx = int(self.player.x + math.cos(ang) * 20.0)
+        dy = int(self.player.y - 6.0 + math.sin(ang) * 14.0)
+        halo = pygame.Surface((28, 28), pygame.SRCALPHA)
+        pygame.draw.circle(halo, (255, 76, 48, 85), (14, 14), 12)
+        pygame.draw.circle(halo, (255, 196, 72, 160), (14, 14), 7)
+        self.screen.blit(halo, (dx - 14, dy - 14))
+        # Imp body, wings, horns, and glowing eyes
+        flap = int(math.sin(self.ticks * 0.35) * 2)
+        pygame.draw.polygon(
+            self.screen, (176, 32, 32), [(dx - 3, dy), (dx - 9, dy - 4 + flap), (dx - 6, dy + 3)]
+        )
+        pygame.draw.polygon(
+            self.screen, (176, 32, 32), [(dx + 3, dy), (dx + 9, dy - 4 + flap), (dx + 6, dy + 3)]
+        )
+        pygame.draw.circle(self.screen, (224, 48, 40), (dx, dy), 4)
+        pygame.draw.line(self.screen, (255, 216, 96), (dx - 2, dy - 4), (dx - 4, dy - 7), 1)
+        pygame.draw.line(self.screen, (255, 216, 96), (dx + 2, dy - 4), (dx + 4, dy - 7), 1)
+        self.screen.set_at((dx - 1, dy - 1), (255, 248, 140))
+        self.screen.set_at((dx + 1, dy - 1), (255, 248, 140))
+
+    def _draw_cheat_help_popup(self) -> None:
+        panel = pygame.Rect((LOGICAL_W - 430) // 2, (LOGICAL_H - 166) // 2, 430, 166)
+        shadow = panel.move(4, 4)
+        pygame.draw.rect(self.screen, (8, 10, 16), shadow)
+        pygame.draw.rect(self.screen, (18, 22, 34), panel)
+        pygame.draw.rect(self.screen, (236, 192, 64), panel, 2)
+        pygame.draw.rect(self.screen, (96, 228, 248), panel.inflate(-6, -6), 1)
+
+        title = self.font_md.render("ARCANE CHEAT CODES", True, (236, 192, 64))
+        self.screen.blit(title, title.get_rect(centerx=panel.centerx, y=panel.y + 10))
+
+        entries = (
+            ("MERVYN / GODMODE", "Toggle invulnerability & full energy"),
+            ("RUNES / ARCANA", "Grant +10 of all four colored runes"),
+            ("BANISH", "Clear room or win active Warlock ritual"),
+            ("MAXOUT / GRIMOIRE", "Equip all Tier 8 spells across schools"),
+        )
+        y = panel.y + 38
+        for code, desc in entries:
+            code_img = self.font_sm.render(code, True, (96, 228, 248))
+            desc_img = self.font_sm.render(f"- {desc}", True, (220, 226, 238))
+            self.screen.blit(code_img, (panel.x + 16, y))
+            self.screen.blit(desc_img, (panel.x + 156, y))
+            y += 22
+
+        hint = self.font_sm.render(
+            "TYPE CODE IN GAME ([CHEAT] TAGGED)  |  [ESC / LCTRL+ALT+F4] CLOSE",
+            True,
+            (168, 178, 198),
+        )
+        self.screen.blit(hint, hint.get_rect(centerx=panel.centerx, y=panel.bottom - 22))
 
     def render(self) -> None:
         if self.mode == "TITLE":
@@ -2438,6 +2886,8 @@ class GameApp:
                 midbottom=(int(self.player.x), self._entity_foot_y(self.player.y))
             ),
         )
+        self._draw_defensive_shield()
+        self._draw_demon_familiar()
 
         p_tier = int(self.loadout.get_spell("offensive")["tier"])
         proj_frame = (self.ticks // 3) % 6
@@ -2461,6 +2911,7 @@ class GameApp:
         # Warm additive firelight relights flagstones and entities drawn above.
         self._apply_lighting(self.screen, self._collect_light_sources(room))
 
+        self._draw_effect_fx()
         for p in self.particles:
             radius = 2 if p.life > 0.18 else 1
             pygame.draw.circle(self.screen, p.color, (int(p.x), int(p.y)), radius)
@@ -2501,7 +2952,13 @@ class GameApp:
                 self.screen, self.current_level, self.player, show_warlocks=show_w
             )
         elif self.mode == "TRAVEL":
-            self.overlays.draw_travel(self.screen, self.current_level_idx, self.travel_sel_idx)
+            self.overlays.draw_travel(
+                self.screen,
+                self.current_level_idx,
+                self.travel_sel_idx,
+                adjacent_only=True,
+                allowed_levels=self._allowed_travel_levels(),
+            )
         elif self.mode == "MINIMAP":
             self.overlays.draw_minimap(self.screen, self.minimap)
         elif self.mode == "PAUSE":
@@ -2512,6 +2969,8 @@ class GameApp:
             banner = self.font_sm.render(self.status_banner, True, (248, 216, 64))
             self.screen.blit(banner, banner.get_rect(centerx=240, y=20))
 
+        if self.show_cheat_help and self.mode in ("EXPLORE", "RITUAL"):
+            self._draw_cheat_help_popup()
         pygame.display.flip()
 
     def _ritual_mode_line(self) -> str:
@@ -2519,11 +2978,35 @@ class GameApp:
             return "[M] RITUAL MODE: EASY (ANY SWAP)"
         return "[M] RITUAL MODE: NORMAL (PAIR SWAP)"
 
+    def _title_seed_rects(self) -> tuple[pygame.Rect, pygame.Rect]:
+        panel = pygame.Rect(472, 106, 152, 64)
+        roll_btn = pygame.Rect(panel.x + 12, panel.bottom - 24, panel.width - 24, 18)
+        return panel, roll_btn
+
     def _render_title_screen(self) -> None:
         items = self._title_items()
         self.menu.draw_title(
             self.screen, items, self.title_sel, self.seed_input, tick=self.ui_tick
         )
+
+        # Prominent interactive Dungeon Seed panel in the right margin beside the menu
+        seed_panel, roll_btn = self._title_seed_rects()
+        pygame.draw.rect(self.screen, (20, 24, 38), seed_panel)
+        pygame.draw.rect(self.screen, (236, 192, 64), seed_panel, 2)
+        title_lbl = self.font_sm.render("DUNGEON SEED", True, (236, 192, 64))
+        self.screen.blit(
+            title_lbl, title_lbl.get_rect(centerx=seed_panel.centerx, y=seed_panel.y + 6)
+        )
+        cursor = "_" if ((self.ui_tick // 18) % 2 == 0) else " "
+        shown_seed = self.seed_input if self.seed_input else "1987"
+        val_lbl = self.font_sm.render(f"{shown_seed}{cursor}", True, (96, 228, 248))
+        self.screen.blit(
+            val_lbl, val_lbl.get_rect(centerx=seed_panel.centerx, y=seed_panel.y + 22)
+        )
+        pygame.draw.rect(self.screen, (28, 34, 52), roll_btn)
+        pygame.draw.rect(self.screen, (96, 228, 248), roll_btn, 1)
+        roll_lbl = self.font_sm.render("[R] RANDOM", True, (236, 192, 64))
+        self.screen.blit(roll_lbl, roll_lbl.get_rect(center=roll_btn.center))
 
         footer = self.menu.title_footer_rect
         if footer is None:

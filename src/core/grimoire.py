@@ -27,43 +27,43 @@ _MINIONS = GrimoireSection(
     entries=(
         GrimoireEntry(
             "CURSED SKULL",
-            "A chattering skull that bobs through the air. Frail but relentless; "
-            "it gnaws at Mervyn's life force whenever it closes in.",
-        ),
-        GrimoireEntry(
-            "BOG SLIME",
-            "A slow, gelatinous mass. Tough and patient, it oozes across the "
-            "flagstones and splits apart when struck.",
-        ),
-        GrimoireEntry(
-            "WHIRLING DISC",
-            "A spinning bone blade. Fast and vicious, it ricochets around the "
-            "room and punishes careless spellcasters.",
-        ),
-        GrimoireEntry(
-            "BONE ARCHER",
-            "A skeletal marksman that looses splintered arrows from a distance "
-            "and retreats when cornered.",
-        ),
-        GrimoireEntry(
-            "GRAVE WRAITH",
-            "A shrieking shade that drifts through the damp. It dreads Mervyn's "
-            "Foolsbane and flees while the ward holds.",
-        ),
-        GrimoireEntry(
-            "CAVE BAT",
-            "A leathery swarm that harries from above. Erratic and quick, it is "
-            "best answered with area magic.",
-        ),
-        GrimoireEntry(
-            "IRON GOLEM",
-            "A hulking suit of animated armour. It strikes slowly but hits like "
-            "a falling portcullis.",
+            "[FLOORS 1-2, 6-8] A chattering skull that bobs through the air. "
+            "Frail but relentless; it gnaws at Mervyn's life force whenever it closes in.",
         ),
         GrimoireEntry(
             "PLAGUE RAT",
-            "A bloated vermin that scampers in packs and spoils the air. Weak "
-            "alone, dangerous in numbers.",
+            "[FLOORS 1-3] A bloated vermin that scampers swiftly in packs. "
+            "Fragile alone, dangerous when swarming.",
+        ),
+        GrimoireEntry(
+            "BOG SLIME",
+            "[FLOORS 1-4] A bubbling green ooze that absorbs heavy punishment. "
+            "Tougher than a skull and best burned down at range.",
+        ),
+        GrimoireEntry(
+            "CAVE BAT",
+            "[FLOORS 1-8] A leathery swooper that weaves erratically as it closes in. "
+            "Quick and agile, best answered with area magic.",
+        ),
+        GrimoireEntry(
+            "WHIRLING DISC",
+            "[FLOORS 2-8] A spinning arcane blade conjured in deeper halls. "
+            "Fast and jagged, it punishes careless movement.",
+        ),
+        GrimoireEntry(
+            "BONE ARCHER",
+            "[FLOORS 3-8] A skeletal marksman that holds mid-range distance and strafes "
+            "around Mervyn's fire.",
+        ),
+        GrimoireEntry(
+            "GRAVE WRAITH",
+            "[FLOORS 4-8] A shrieking deep-dungeon shade that weaves through the dark "
+            "and deals heavy spectral damage.",
+        ),
+        GrimoireEntry(
+            "IRON GOLEM",
+            "[FLOORS 5-8] A hulking suit of animated armour guarding the lowest depths. "
+            "Slow but massively armoured and lethal on contact.",
         ),
     ),
 )
@@ -103,7 +103,35 @@ _GLYPHS = GrimoireSection(
         ),
         GrimoireEntry(
             "TRAVEL",
-            "Opens the dungeon shaft to descend to any floor already explored.",
+            "Stone stairway set into a distant chamber on each floor (alongside the three "
+            "arcane glyphs). On Warlock difficulty and above, stairs connect adjacent "
+            "floors (up from entry, down from the exit stair).",
+        ),
+    ),
+)
+
+_RUNES = GrimoireSection(
+    title="RUNES",
+    entries=(
+        GrimoireEntry(
+            "RED RUNE",
+            "A crimson arcane shard pried from defeated Warlocks. Spent at "
+            "Sorcery glyphs to weave and empower Mervyn's spells.",
+        ),
+        GrimoireEntry(
+            "BLUE RUNE",
+            "A cobalt arcane shard dropped after a ritual victory. Combined at "
+            "Sorcery glyphs to forge higher-tier incantations.",
+        ),
+        GrimoireEntry(
+            "GREEN RUNE",
+            "An emerald arcane shard reclaimed from fallen Warlocks. Used at "
+            "Sorcery glyphs to unlock and upgrade spell tiers.",
+        ),
+        GrimoireEntry(
+            "GOLD RUNE",
+            "A radiant golden shard held by Warlock lords. Required at Sorcery "
+            "glyphs to craft Mervyn's most potent spells.",
         ),
     ),
 )
@@ -156,6 +184,7 @@ GRIMOIRE_SECTIONS: tuple[GrimoireSection, ...] = (
     _MINIONS,
     _WARLOCKS,
     _GLYPHS,
+    _RUNES,
     _SCHOOLS,
     _KEYBINDS,
 )

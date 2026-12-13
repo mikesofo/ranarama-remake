@@ -40,14 +40,16 @@ class DifficultyTier:
     timer_multiplier: float
     score_multiplier: float
     random_ritual_word: bool = False
+    allow_power_regen: bool = True
+    adjacent_level_travel: bool = False
 
 
 DIFFICULTIES: tuple[DifficultyTier, ...] = (
-    DifficultyTier("TADPOLE", "Tadpole", 3.0, 3.0, 2.0, 0.5),
-    DifficultyTier("ACOLYTE", "Acolyte", 2.0, 2.0, 2.0, 0.75),
-    DifficultyTier("WARLOCK", "Warlock", 1.0, 1.0, 1.0, 1.0),
-    DifficultyTier("ARCHMAGE", "Archmage", 1.0, 1.0, 0.75, 1.5),
-    DifficultyTier("GRAND SORCERER", "Grand Sorcerer", 1.0, 1.0, 0.75, 2.0, True),
+    DifficultyTier("TADPOLE", "Tadpole", 3.0, 3.0, 2.0, 0.5, False, True, False),
+    DifficultyTier("ACOLYTE", "Acolyte", 2.0, 2.0, 2.0, 0.75, False, True, False),
+    DifficultyTier("WARLOCK", "Warlock", 1.0, 1.0, 1.0, 1.0, False, True, True),
+    DifficultyTier("ARCHMAGE", "Archmage", 1.0, 1.0, 0.75, 1.5, False, True, True),
+    DifficultyTier("GRAND SORCERER", "Grand Sorcerer", 1.0, 1.0, 0.75, 2.0, True, False, True),
 )
 
 _TIERS_BY_KEY: dict[str, DifficultyTier] = {tier.key: tier for tier in DIFFICULTIES}

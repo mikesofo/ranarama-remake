@@ -987,7 +987,7 @@ def test_sound_constants() -> None:
     assert sound_fx.SAMPLE_RATE == 22050
     assert sound_fx.STYLES == ("chiptune", "metal")
     assert sound_fx.TRACKS == ("title", "dungeon", "ritual")
-    assert len(sound_fx.SFX_NAMES) == 10
+    assert len(sound_fx.SFX_NAMES) == 11
     assert MUSIC_SUITES == ("GOLDBERG", "BACH_TOCCATA", "MOUNTAIN_KING")
     assert sound_fx.SUITES == MUSIC_SUITES
     assert sound_fx.DEFAULT_SUITE == "GOLDBERG"
@@ -4096,21 +4096,28 @@ def test_game_app_deferred_track_sound_waits_for_cache(
         thread.join(timeout=60)
         assert not thread.is_alive()
 
-        key = (sound_fx.DEFAULT_SUITE, "chiptune", "ritual", TRACK_TEST_RATE)
+        key = (app.sound._suite, app.sound._style, "ritual", app.sound._track_sample_rate)
         sound_fx._TRACK_CACHE.pop(key, None)
-        app.sound._track_sounds.pop(
-            (sound_fx.DEFAULT_SUITE, "chiptune", "ritual"), None
-        )
+        app.sound._track_sound.__globals__["_TRACK_CACHE"].pop(key, None)
+        app.sound._track_sounds.pop((app.sound._suite, app.sound._style, "ritual"), None)
 
         def boom(*_args, **_kwargs):
             raise AssertionError("deferred _track_sound must not synthesize")
 
         monkeypatch.setattr(sound_fx, "synth_track", boom)
+        app.sound._asset_dir = None
         assert app.sound._track_sound("ritual") is None, (
             "an uncached key must return None without synthesizing"
         )
 
-        sound_fx.preload_track("chiptune", "ritual", TRACK_TEST_RATE, cache_dir=tmp_path)
+        samples = sound_fx.preload_track(
+            app.sound._style,
+            "ritual",
+            app.sound._track_sample_rate,
+            cache_dir=tmp_path,
+            suite=app.sound._suite,
+        )
+        app.sound._track_sound.__globals__["_TRACK_CACHE"][key] = samples
         sound = app.sound._track_sound("ritual")
         assert isinstance(sound, pygame.mixer.Sound), (
             "a cached key must yield a pygame.mixer.Sound"

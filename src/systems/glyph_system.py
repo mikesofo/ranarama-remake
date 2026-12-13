@@ -37,7 +37,7 @@ def activate_floor_glyph(
     if gtype == "SEEING":
         return GlyphActionResult(handled=True, open_overlay="SEEING", message="Automap revealed")
     if gtype == "TRAVEL":
-        return GlyphActionResult(handled=True, open_overlay="TRAVEL", message="Dungeon shaft open")
+        return GlyphActionResult(handled=True, open_overlay="TRAVEL", message="Stone stairway entered")
     if gtype == "RESET":
         return GlyphActionResult(
             handled=True,
@@ -115,6 +115,10 @@ def cast_active_effect_spell(
             player.x = PLAYFIELD_W * 0.5
             player.y = PLAYFIELD_H * 0.5
         return "Teleported"
+    if special == "summon_familiar":
+        player.demon_timer = float(eff.get("duration", 20.0))
+        player.demon_fire_cooldown = 0.0
+        return "Bound demon summoned"
     if special == "flee_minions":
         player.foolsbane_timer = float(eff.get("duration", 10.0))
         return "Minions flee in dread"

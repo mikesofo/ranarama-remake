@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-DrainRating = Literal["MINIMAL", "LOW", "MODERATE", "HIGH", "VAST"]
+DrainRating = Literal["REGEN", "MINIMAL", "LOW", "MODERATE", "HIGH", "VAST"]
 SpellCategory = Literal["power", "offensive", "defensive", "effect"]
 
 DEFAULT_LOADOUT: dict[SpellCategory, str] = {
@@ -24,6 +24,7 @@ class EnergyLoadoutState:
     game_over: bool = False
     health_multiplier: float = 1.0
     drain_multiplier: float = 1.0
+    allow_power_regen: bool = True
 
     def __post_init__(self) -> None:
         power_spell = self.spells_db[self.equipped["power"]]
@@ -57,6 +58,10 @@ class EnergyLoadoutState:
     def effective_drain_per_sec(self) -> float:
         base = self.total_passive_drain
         supply = max(0.5, self.supply_rating)
+        surplus_threshold = supply * 0.30
+        if self.allow_power_regen and base < surplus_threshold:
+            regen = min(2.5, (surplus_threshold - base) * 0.35)
+            return -regen
         if base <= supply:
             drain = base * 0.55
         else:
@@ -66,6 +71,8 @@ class EnergyLoadoutState:
 
     @property
     def drain_rating(self) -> DrainRating:
+        if self.effective_drain_per_sec < 0.0:
+            return "REGEN"
         ratio = self.total_passive_drain / max(0.5, self.supply_rating)
         if ratio <= 0.45:
             return "MINIMAL"
@@ -82,10 +89,12 @@ class EnergyLoadoutState:
         return self.max_energy > 0.0 and (self.current_energy / self.max_energy) < 0.15
 
     def tick_passive(self, dt: float) -> bool:
-        """Applies passive energy drain. Returns True if Power Spell burned out."""
+        """Applies passive energy drain (or regeneration when drain is negative)."""
         if self.game_over:
             return False
-        self.current_energy -= self.effective_drain_per_sec * dt
+        self.current_energy = min(
+            self.max_energy, self.current_energy - self.effective_drain_per_sec * dt
+        )
         if self.current_energy <= 0.0:
             return self.trigger_power_burnout()
         return False

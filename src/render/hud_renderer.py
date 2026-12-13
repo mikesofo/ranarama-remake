@@ -116,6 +116,7 @@ class HudRenderer:
 
         drain = loadout.drain_rating
         drain_colors = {
+            "REGEN": (72, 236, 184),
             "MINIMAL": (72, 216, 112),
             "LOW": (152, 224, 88),
             "MODERATE": (248, 216, 64),

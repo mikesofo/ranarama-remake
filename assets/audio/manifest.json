@@ -1,1 +1,100 @@
-{"channels": 1, "entries": {"BACH_TOCCATA/chiptune/dungeon": {"file": "BACH_TOCCATA-chiptune-dungeon.wav", "nframes": 5644800, "sha256": "f962013922b1b549a5dbb46e868c46896ffb2378f5b9cd7eba3c25ae3d9e509c"}, "BACH_TOCCATA/chiptune/ritual": {"file": "BACH_TOCCATA-chiptune-ritual.wav", "nframes": 4233600, "sha256": "bc6b12eb4bab507a2c88fea1f4f53abf6bea95c4345fcd3dc8a50a4d335da892"}, "BACH_TOCCATA/chiptune/title": {"file": "BACH_TOCCATA-chiptune-title.wav", "nframes": 4515840, "sha256": "de8a394fd82bae1ae078b47458989bdd53127ca002f7099fbe423fb5866697e1"}, "BACH_TOCCATA/metal/dungeon": {"file": "BACH_TOCCATA-metal-dungeon.wav", "nframes": 4456421, "sha256": "bc32d2365b5b48efc3c7ee215f0be5d3eb46498ac1b7c588a6c87da6674139ae"}, "BACH_TOCCATA/metal/ritual": {"file": "BACH_TOCCATA-metal-ritual.wav", "nframes": 3603063, "sha256": "786142a63c4c0952649fe09419f815a4f040adf9521d8434956b8df66b16ebfb"}, "BACH_TOCCATA/metal/title": {"file": "BACH_TOCCATA-metal-title.wav", "nframes": 4908521, "sha256": "7fd3e89eb85a32d5a7e75a6dbf080ed8b0c64824953eadf0eeaf0d30355d2c63"}, "GOLDBERG/chiptune/dungeon": {"file": "GOLDBERG-chiptune-dungeon.wav", "nframes": 5644800, "sha256": "a4696c0967ae36f50f4cad3981a03459691a99b3a3980da42fc8fcc6f9f46b62"}, "GOLDBERG/chiptune/ritual": {"file": "GOLDBERG-chiptune-ritual.wav", "nframes": 4233600, "sha256": "b4910cba55fb4db1420966d6befbaeb46f8261c4ceed83a7c4479d5e53ddaead"}, "GOLDBERG/chiptune/title": {"file": "GOLDBERG-chiptune-title.wav", "nframes": 4515840, "sha256": "364c65580f5fc16e35d8339f5e0a632eb1fc14e42542a4200591faf7cf7f220d"}, "GOLDBERG/metal/dungeon": {"file": "GOLDBERG-metal-dungeon.wav", "nframes": 4456421, "sha256": "1a25c1a69194137d2be64d72bc6f86ac26aa9d23e3f4e450e4ab945fcaef15b5"}, "GOLDBERG/metal/ritual": {"file": "GOLDBERG-metal-ritual.wav", "nframes": 3603063, "sha256": "ef8ba1379a9c7bd4c3ab74255f55c0885b387294220dc7f24abefff28159db8e"}, "GOLDBERG/metal/title": {"file": "GOLDBERG-metal-title.wav", "nframes": 4908521, "sha256": "3baff55f3294627dddb7b7b8a3d8d18ba2b31de118ffbd36c52a16b678aef8e4"}, "MOUNTAIN_KING/chiptune/dungeon": {"file": "MOUNTAIN_KING-chiptune-dungeon.wav", "nframes": 5644800, "sha256": "f44628c1ad66ec3abcfd87097b60eabd9a8c139f2abcc74f09bafc652830936d"}, "MOUNTAIN_KING/chiptune/ritual": {"file": "MOUNTAIN_KING-chiptune-ritual.wav", "nframes": 4233600, "sha256": "5d194a89aaf397079e424aeb4cb95f16d447b9b913a3f78ddeb3ebf4b415c78c"}, "MOUNTAIN_KING/chiptune/title": {"file": "MOUNTAIN_KING-chiptune-title.wav", "nframes": 4515840, "sha256": "9ef3165acfd1086e9c514d3a363fd595b5ca9a84cb880c1cb3f96ef637d4cad7"}, "MOUNTAIN_KING/metal/dungeon": {"file": "MOUNTAIN_KING-metal-dungeon.wav", "nframes": 4456421, "sha256": "4c26b856108da28b39531a3a85c185fd6e07d79bf54dc9f21a9cfee25c51c08a"}, "MOUNTAIN_KING/metal/ritual": {"file": "MOUNTAIN_KING-metal-ritual.wav", "nframes": 3603063, "sha256": "4717d3d059ae6931c00cff5bafdc16c6cc687e50b77064e5e52924178a207e9a"}, "MOUNTAIN_KING/metal/title": {"file": "MOUNTAIN_KING-metal-title.wav", "nframes": 4908521, "sha256": "a1bd3376c2068ee1183ac93e6787e772a701d2677124ea153f0ded61bc8c6b80"}}, "format": 1, "generator": "src.render.sound_fx", "sample_rate": 22050, "sample_width": 2, "source_sha256": "d57c18b06a081c763542a0f8df18e6b74a88da66f52ad3b9660c7eae1662d364"}
+{
+  "channels": 1,
+  "entries": {
+    "BACH_TOCCATA/chiptune/dungeon": {
+      "file": "BACH_TOCCATA-chiptune-dungeon.ogg",
+      "nframes": 5644800,
+      "sha256": "2e786fafb95d69dfc9a58c1de9fcf33903ca8762302f198af1488dad5bee52a4"
+    },
+    "BACH_TOCCATA/chiptune/ritual": {
+      "file": "BACH_TOCCATA-chiptune-ritual.ogg",
+      "nframes": 4233600,
+      "sha256": "16d64908278df009ab75ce1cb8fe61d84ad81ddd9aad9183a5ddac9c386fd37f"
+    },
+    "BACH_TOCCATA/chiptune/title": {
+      "file": "BACH_TOCCATA-chiptune-title.ogg",
+      "nframes": 4515840,
+      "sha256": "6588c50af333ef6dc0e9532a8e7dc5e86b87ca6523107793753aa9b41be52660"
+    },
+    "BACH_TOCCATA/metal/dungeon": {
+      "file": "BACH_TOCCATA-metal-dungeon.ogg",
+      "nframes": 4456421,
+      "sha256": "8f6d316f9512cc01964917a9f673e72321dc6eb1e993fc2845bb1d64c5320589"
+    },
+    "BACH_TOCCATA/metal/ritual": {
+      "file": "BACH_TOCCATA-metal-ritual.ogg",
+      "nframes": 3603063,
+      "sha256": "bfacc1fb4c5a0f4c518c0eee82400b44b96dbab2f54295abcbb0ed5584f8dd2c"
+    },
+    "BACH_TOCCATA/metal/title": {
+      "file": "BACH_TOCCATA-metal-title.ogg",
+      "nframes": 4908521,
+      "sha256": "36a8b4df9fb17ceb90ba9f90c4bec6956d7779b74ddec110b4e49907eba0dc58"
+    },
+    "GOLDBERG/chiptune/dungeon": {
+      "file": "GOLDBERG-chiptune-dungeon.ogg",
+      "nframes": 5644800,
+      "sha256": "457a6b4574ea6998a6e618c3f3ad61754d11e436ebaa6eb18032e57665794e1c"
+    },
+    "GOLDBERG/chiptune/ritual": {
+      "file": "GOLDBERG-chiptune-ritual.ogg",
+      "nframes": 4233600,
+      "sha256": "bbeb6f83b07e1f7b622bda4890ae79a009214263de9995098fc2466e4331a915"
+    },
+    "GOLDBERG/chiptune/title": {
+      "file": "GOLDBERG-chiptune-title.ogg",
+      "nframes": 4515840,
+      "sha256": "1dfb166b6273c53340273b068b341bd6fd4e200e08ba4c9640d0f3438e6d627d"
+    },
+    "GOLDBERG/metal/dungeon": {
+      "file": "GOLDBERG-metal-dungeon.ogg",
+      "nframes": 4456421,
+      "sha256": "36252ff5d1834fee6383a5315c87005cd345f9d1ab8eff0b5c6b2a35922b48ce"
+    },
+    "GOLDBERG/metal/ritual": {
+      "file": "GOLDBERG-metal-ritual.ogg",
+      "nframes": 3603063,
+      "sha256": "a913ef91e521a073e84f83ab463f313cc77a616ac6ae1de0c22f5a881ed5dd32"
+    },
+    "GOLDBERG/metal/title": {
+      "file": "GOLDBERG-metal-title.ogg",
+      "nframes": 4908521,
+      "sha256": "f69a282b1d24224aa7c0f5c7068041b8d089df93a9013de532ba345734d150ce"
+    },
+    "MOUNTAIN_KING/chiptune/dungeon": {
+      "file": "MOUNTAIN_KING-chiptune-dungeon.ogg",
+      "nframes": 5644800,
+      "sha256": "c31c4fc5be33a7001d27d775f516f8b13b4c3b2ca121ee2bde8a510b4d767b06"
+    },
+    "MOUNTAIN_KING/chiptune/ritual": {
+      "file": "MOUNTAIN_KING-chiptune-ritual.ogg",
+      "nframes": 4233600,
+      "sha256": "4cd50280a096a85ff288a8feb4d2b030b9d4bcd9ac83fbfc785cca952706df3f"
+    },
+    "MOUNTAIN_KING/chiptune/title": {
+      "file": "MOUNTAIN_KING-chiptune-title.ogg",
+      "nframes": 4515840,
+      "sha256": "8325c221cdd833082deb9849f9f6aa7dc947fcb900023d69a8adc6c558eaa547"
+    },
+    "MOUNTAIN_KING/metal/dungeon": {
+      "file": "MOUNTAIN_KING-metal-dungeon.ogg",
+      "nframes": 4456421,
+      "sha256": "1a62afb09fa674093c33b7925f0a16ea2a282054155127b71fcdb53bd292b7df"
+    },
+    "MOUNTAIN_KING/metal/ritual": {
+      "file": "MOUNTAIN_KING-metal-ritual.ogg",
+      "nframes": 3603063,
+      "sha256": "7e750dbd542d94c636f05d8a986bef3a15d0daffb644430556d1e2ff738e5bfd"
+    },
+    "MOUNTAIN_KING/metal/title": {
+      "file": "MOUNTAIN_KING-metal-title.ogg",
+      "nframes": 4908521,
+      "sha256": "3f7a97d1c62f5f752925a8c5a7e7acc8a5022190a27a41351dfdb9fe0b7d8f1e"
+    }
+  },
+  "format": 1,
+  "generator": "src.render.sound_fx",
+  "sample_rate": 22050,
+  "sample_width": 2,
+  "source_sha256": "50f1525f84b2115b2b62dd16466e4e0a7ec2016dea148665d98cfdcee226dda7"
+}

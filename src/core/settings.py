@@ -49,6 +49,7 @@ class GameSettings:
     difficulty: str = DIFFICULTY_DEFAULT
     ritual_word: str = DEFAULT_RITUAL_WORD
     screen_flash: bool = True
+    power_regen: bool = True
     track_preview: str = DEFAULT_TRACK_PREVIEW
     display_mode: str = DEFAULT_DISPLAY_MODE
 
@@ -78,6 +79,7 @@ def load_settings(path: Path) -> GameSettings:
     settings.ritual_word = word if is_valid_ritual_word(word) else DEFAULT_RITUAL_WORD
 
     settings.screen_flash = _coerce_bool(payload.get("screen_flash"), True)
+    settings.power_regen = _coerce_bool(payload.get("power_regen"), True)
     settings.track_preview = _coerce_choice(
         payload.get("track_preview"), TRACK_PREVIEWS, DEFAULT_TRACK_PREVIEW
     )
@@ -104,6 +106,7 @@ def save_settings(path: Path, settings: GameSettings) -> None:
     )
     settings.muted = _coerce_bool(settings.muted, False)
     settings.screen_flash = _coerce_bool(settings.screen_flash, True)
+    settings.power_regen = _coerce_bool(settings.power_regen, True)
     settings.track_preview = _coerce_choice(
         settings.track_preview, TRACK_PREVIEWS, DEFAULT_TRACK_PREVIEW
     )
@@ -120,7 +123,9 @@ def save_settings(path: Path, settings: GameSettings) -> None:
         "difficulty": settings.difficulty,
         "ritual_word": settings.ritual_word,
         "screen_flash": settings.screen_flash,
+        "power_regen": settings.power_regen,
         "track_preview": settings.track_preview,
         "display_mode": settings.display_mode,
     }
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(payload, indent=2), encoding="utf-8")

@@ -92,6 +92,7 @@ def test_options_items_cover_actions_and_values() -> None:
         "display_mode",
         "reset_scores",
         "music_suite",
+        "power_regen",
         "back",
     ]
     by_action = {row.action: row for row in rows}

@@ -62,10 +62,24 @@ def test_unvisited_exits_and_travel_glyphs_from_spawn() -> None:
     )
     assert spawn_view.unvisited_exit_dirs == tuple(expected_dirs)
 
-    expected_glyphs = tuple(
-        sorted((glyph.x, glyph.y) for glyph in room.glyphs if glyph.glyph_type == "TRAVEL")
+    # On Floor 1, the descent TRAVEL glyph is hidden in a non-spawn room until explored
+    assert view.travel_glyphs == ()
+    travel_coord = next(
+        coord
+        for coord, r in sorted(level.rooms.items())
+        if any(g.glyph_type == "TRAVEL" for g in r.glyphs)
     )
-    assert view.travel_glyphs == expected_glyphs
+    travel_room = level.rooms[travel_coord]
+    travel_room.explored = True
+    revealed_view = build_minimap(level, spawn)
+    expected_glyphs = tuple(
+        sorted(
+            (glyph.x, glyph.y)
+            for glyph in travel_room.glyphs
+            if glyph.glyph_type == "TRAVEL"
+        )
+    )
+    assert revealed_view.travel_glyphs == expected_glyphs
     assert expected_glyphs
 
 

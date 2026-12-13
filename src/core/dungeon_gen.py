@@ -716,6 +716,31 @@ def _pick_floor_cell(
     return rng.choice(ordered)
 
 
+def _open_stair_cells(
+    room: RoomState, reach: set[tuple[int, int]]
+) -> frozenset[tuple[int, int]]:
+    # Avoid cells already occupied by decorations/rugs
+    deco_cells: set[tuple[int, int]] = set()
+    for kind, dx, dy in room.decorations:
+        col = int(dx // 32)
+        row = int(dy // 32)
+        if kind.startswith("rug"):
+            for dc in range(3):
+                for dr in range(4):
+                    deco_cells.add((col + dc, row + dr))
+        else:
+            deco_cells.add((col, row))
+    # Prefer interior chamber cells surrounded on all 4 cardinal sides by walkable floor
+    open_cells = frozenset(
+        (c, r)
+        for (c, r) in reach
+        if (c, r) in _CHAMBER_CELLS
+        and (c, r) not in deco_cells
+        and all((c + dc, r + dr) in reach for dc, dr in ((1, 0), (-1, 0), (0, 1), (0, -1)))
+    )
+    return open_cells
+
+
 def _place_glyph(
     room: RoomState,
     glyph_type: GlyphType,
@@ -723,12 +748,29 @@ def _place_glyph(
     reach: set[tuple[int, int]],
     used: set[tuple[int, int]],
 ) -> None:
-    cell = _pick_floor_cell(rng, reach, exclude=used)
+    preferred = _open_stair_cells(room, reach) if glyph_type == "TRAVEL" else None
+    cell = _pick_floor_cell(rng, reach, preferred=preferred, exclude=used)
     if cell is None:
         return
     used.add(cell)
     x, y = cell_center(*cell)
     room.glyphs.append(FloorGlyph(glyph_type, x=x, y=y))
+
+
+def _archetypes_for_level(level_index: int) -> tuple[str, ...]:
+    """Return a varied, depth-scaled pool of 4-6 enemy archetypes per floor (0..7)."""
+    tiers: tuple[tuple[str, ...], ...] = (
+        ("skull", "rat", "blob", "bat"),
+        ("skull", "rat", "blob", "bat", "blade"),
+        ("rat", "blob", "bat", "blade", "archer"),
+        ("blob", "bat", "blade", "archer", "wraith"),
+        ("bat", "blade", "archer", "wraith", "golem"),
+        ("skull", "bat", "blade", "archer", "wraith", "golem"),
+        ("skull", "bat", "blade", "archer", "wraith", "golem"),
+        ("skull", "bat", "blade", "archer", "wraith", "golem"),
+    )
+    idx = max(0, min(len(tiers) - 1, int(level_index)))
+    return tiers[idx]
 
 
 def generate_dungeon_level(
@@ -802,18 +844,34 @@ def generate_dungeon_level(
     spawn_rng = room_rngs[spawn]
     spawn_reach = reachable_floor_cells(spawn_room)
     spawn_used: set[tuple[int, int]] = set()
-    for glyph_type in ("SORCERY", "TRAVEL"):
-        cell = _pick_floor_cell(spawn_rng, spawn_reach, exclude=spawn_used)
+    spawn_glyphs: tuple[GlyphType, ...] = ("SORCERY", "TRAVEL") if level_index > 0 else ("SORCERY",)
+    for glyph_type in spawn_glyphs:
+        preferred = _open_stair_cells(spawn_room, spawn_reach) if glyph_type == "TRAVEL" else None
+        cell = _pick_floor_cell(spawn_rng, spawn_reach, preferred=preferred, exclude=spawn_used)
         if cell is None:
             continue
         spawn_used.add(cell)
         gx, gy = cell_center(*cell)
         spawn_room.glyphs.append(FloorGlyph(glyph_type, x=gx, y=gy))
 
+    archetype_deck = list(_archetypes_for_level(level_index))
+    rng.shuffle(archetype_deck)
+    archetype_cursor = 0
     non_spawn = [c for c in all_coords if c != spawn]
     rng.shuffle(non_spawn)
-
     warlock_quota = min(len(non_spawn), 2 + level_index)
+    # Ensure the descent TRAVEL room (at index warlock_quota) is a distant room from spawn
+    if warlock_quota < len(non_spawn):
+        far_candidates = sorted(
+            range(warlock_quota, len(non_spawn)),
+            key=lambda i: abs(non_spawn[i][0] - spawn[0]) + abs(non_spawn[i][1] - spawn[1]),
+            reverse=True,
+        )
+        far_idx = far_candidates[0]
+        non_spawn[warlock_quota], non_spawn[far_idx] = (
+            non_spawn[far_idx],
+            non_spawn[warlock_quota],
+        )
     entity_seq = 1
 
     for idx, coord in enumerate(non_spawn):
@@ -842,8 +900,10 @@ def generate_dungeon_level(
                 )
                 entity_seq += 1
         elif idx == warlock_quota:
-            _place_glyph(room, "SEEING", room_rng, reach, used)
+            _place_glyph(room, "TRAVEL", room_rng, reach, used)
         elif idx == warlock_quota + 1:
+            _place_glyph(room, "SEEING", room_rng, reach, used)
+        elif idx == warlock_quota + 2:
             _place_glyph(room, "SORCERY", room_rng, reach, used)
         else:
             if rng.random() < 0.30:
@@ -859,6 +919,10 @@ def generate_dungeon_level(
             used.add(cell)
             gx, gy = cell_center(*cell)
             hp = 45.0 + level_index * 15.0
+            chosen_archetype = archetype_deck[archetype_cursor % len(archetype_deck)]
+            archetype_cursor += 1
+            if archetype_cursor % len(archetype_deck) == 0:
+                rng.shuffle(archetype_deck)
             room.generators.append(
                 WeaponGenerator(
                     gen_id=entity_seq,
@@ -866,7 +930,7 @@ def generate_dungeon_level(
                     y=gy,
                     hp=hp,
                     max_hp=hp,
-                    spawn_archetype=rng.choice(["skull", "blob", "blade"]),
+                    spawn_archetype=chosen_archetype,
                     spawn_interval=max(2.2, 4.8 - level_index * 0.25),
                     spawn_timer=rng.uniform(0.5, 2.0),
                 )
