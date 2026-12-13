@@ -474,3 +474,26 @@ def test_travel_places_player_directly_on_destination_staircase(tmp_path: Path) 
     )
     assert app.player.x == lvl1_stair.x
     assert app.player.y == lvl1_stair.y
+
+
+def test_mervyn_and_all_eight_minion_archetypes_have_distinct_sprites() -> None:
+    from src.render.sprite_factory import SpriteFactory
+
+    factory = SpriteFactory(scale=2)
+    dir_sigs: set[bytes] = set()
+    for facing in ("S", "N", "W", "E"):
+        frames = factory.get_player_frames(facing=facing, moving=True)
+        assert len(frames) == 4
+        dir_sigs.add(pygame.image.tobytes(frames[0], "RGBA"))
+        assert pygame.image.tobytes(frames[0], "RGBA") != pygame.image.tobytes(
+            frames[1], "RGBA"
+        )
+    assert len(dir_sigs) == 4
+
+    archetypes = ("rat", "skull", "blob", "bat", "blade", "archer", "wraith", "golem")
+    signatures: set[bytes] = set()
+    for arch in archetypes:
+        frames = factory.get_enemy_frames(arch, frightened=False, hit=False)
+        assert len(frames) == 4
+        signatures.add(pygame.image.tobytes(frames[0], "RGBA"))
+    assert len(signatures) == 8

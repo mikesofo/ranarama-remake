@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import pygame
 
@@ -134,35 +135,241 @@ def _center_grid(rows: list[str], width: int = 24, height: int = 24) -> list[str
 # Mervyn the Frog is authored on a 24x24 source grid (rendered through ``scale``).
 # A 3/4-perspective wizard-frog: black eyes with yellow pupils, a spotted green
 # back and webbed feet, so every facing reads distinctly once oriented.
-_FROG_BODY = [
-    "........KKKKKKKK........",
-    "......KKGGGGGGGGKK......",
-    ".....KGGKGGGGGGKGGK.....",
-    "....KGGKYYGGGGYYKGGK....",
-    "....KGGKKKKGGKKKKGGK....",
-    "....KGGGGGGGGGGGGGGK....",
-    "...KGGGgGGGGGGGGgGGGK...",
-    "...KGGggGGGGGGGGggGGK...",
-    "..KGGGgGGGGGGGGGGGgGGK..",
-    "..KGGGGGGGGGGGGGGGGGGK..",
+# Mervyn the Frog Sorcerer (24x24): directional grids for Front (S), Back (N),
+# and Side Profile (W, mirrored for E) so his pointed wizard hat, golden eyes,
+# purple cloak with gold trim, and crystal staff read from all sides.
+_FROG_SOUTH_IDLE = [
+    "...........KK...........",
+    "..........KPPK..........",
+    ".........KpPPPK.........",
+    "........KPPYPPPK........",
+    ".......KpPPPPPPpK.......",
+    ".....KKKYYYYYYYYKKK.....",
+    "....KppKKKKKKKKKKppK....",
+    "...KGGKWWKGGGGKWWKGGK...",
+    "...KGGKYYKGGGGKYYKGGK...",
+    "...KGGGGGGGGGGGGGGGGK...",
     "..KGGgGGGGGGGGGGGGgGGK..",
-    "..KGGGGGGGGGGGGGGGGGGK..",
-    "..KggGGGGGGGGGGGGGGggK..",
-    "...KggggggggggggggggK...",
-    "...KGpYYYYYYYYYYYYpGK...",
-    "..KGGKGGGGGGGGGGGGKGGK..",
-    "..KGGK.KKKKKKKKKK.KGGK..",
-    "..KKK..KGGGGGGGGGK.KKK..",
-    "......KGK.KKKK.KGK......",
+    "..KPPPpGGGGGGGGGGpPPPK..",
+    ".KPPpPPpGGGGGGGGpPPpPPK.",
+    ".KPPpPPKggggggggKPPpPPK.",
+    ".KGGKPPKYYYYYYYYKPPKGGK.",
+    ".KGGKppKKKKKKKKKKppKGGK.",
+    "..KKK..KGGGGGGGGK..KKK..",
+    "......KggK....KggK......",
+    ".....KGGGK....KGGGK.....",
     ".....KKKKK....KKKKK.....",
 ]
 
+_FROG_SOUTH_STEP_L = [
+    "...........KK...........",
+    "..........KPPK..........",
+    ".........KpPPPK.........",
+    "........KPPYPPPK........",
+    ".......KpPPPPPPpK.......",
+    ".....KKKYYYYYYYYKKK.....",
+    "....KppKKKKKKKKKKppK....",
+    "...KGGKWWKGGGGKWWKGGK...",
+    "...KGGKYYKGGGGKYYKGGK...",
+    "...KGGGGGGGGGGGGGGGGK...",
+    "..KGGgGGGGGGGGGGGGgGGK..",
+    "..KPPPpGGGGGGGGGGpPPPK..",
+    ".KPPpPPpGGGGGGGGpPPpPPK.",
+    "KGGKpPPKggggggggKPPpPPK.",
+    "KGGKppPKYYYYYYYYKPPKGGK.",
+    ".KKK.ppKKKKKKKKKKppKKK..",
+    ".......KGGGGGGGGK.......",
+    ".....KggK......KggK.....",
+    "....KGGGK.......KKKK....",
+    "....KKKKK...............",
+]
+
+_FROG_SOUTH_STEP_R = [
+    "...........KK...........",
+    "..........KPPK..........",
+    ".........KpPPPK.........",
+    "........KPPYPPPK........",
+    ".......KpPPPPPPpK.......",
+    ".....KKKYYYYYYYYKKK.....",
+    "....KppKKKKKKKKKKppK....",
+    "...KGGKWWKGGGGKWWKGGK...",
+    "...KGGKYYKGGGGKYYKGGK...",
+    "...KGGGGGGGGGGGGGGGGK...",
+    "..KGGgGGGGGGGGGGGGgGGK..",
+    "..KPPPpGGGGGGGGGGpPPPK..",
+    ".KPPpPPpGGGGGGGGpPPpPPK.",
+    ".KPPpPPKggggggggKPPpKGGK",
+    ".KGGKPPKYYYYYYYYKpPPKGGK",
+    "..KKKppKKKKKKKKKKpp.KKK.",
+    ".......KGGGGGGGGK.......",
+    ".....KggK......KggK.....",
+    "....KKKK.......KGGGK....",
+    "...............KKKKK....",
+]
+
+_FROG_NORTH_IDLE = [
+    "...........KK...........",
+    "..........KPPK..........",
+    ".........KpPPPK.........",
+    "........KPPPPPPK........",
+    ".......KpPPPPPPpK.......",
+    ".....KKKYYYYYYYYKKK.....",
+    "....KppKKKKKKKKKKppK....",
+    "....KGGGGGGGGGGGGGGK....",
+    "....KGGgGGGGGGGGgGGK....",
+    "...KGGGGGGGGGGGGGGGGK...",
+    "..KPPPPPPPPPPPPPPPPPPK..",
+    ".KPPpPPPPPPPPPPPPPPpPPK.",
+    ".KPPpPPPPPPPPPPPPPPpPPK.",
+    ".KPPpPPPPPPPPPPPPPPpPPK.",
+    ".KPPpPPPPPPPPPPPPPPpPPK.",
+    ".KYYYYYYYYYYYYYYYYYYYYK.",
+    "..KKKKKKKKKKKKKKKKKKKK..",
+    "......KggK....KggK......",
+    ".....KGGGK....KGGGK.....",
+    ".....KKKKK....KKKKK.....",
+]
+
+_FROG_NORTH_STEP_L = [
+    "...........KK...........",
+    "..........KPPK..........",
+    ".........KpPPPK.........",
+    "........KPPPPPPK........",
+    ".......KpPPPPPPpK.......",
+    ".....KKKYYYYYYYYKKK.....",
+    "....KppKKKKKKKKKKppK....",
+    "....KGGGGGGGGGGGGGGK....",
+    "....KGGgGGGGGGGGgGGK....",
+    "...KGGGGGGGGGGGGGGGGK...",
+    "..KPPPPPPPPPPPPPPPPPPK..",
+    ".KPPpPPPPPPPPPPPPPPpPPK.",
+    ".KPPpPPPPPPPPPPPPPPpPPK.",
+    ".KPPpPPPPPPPPPPPPPPpPPK.",
+    ".KPPpPPPPPPPPPPPPPPpPPK.",
+    ".KYYYYYYYYYYYYYYYYYYYYK.",
+    "..KKKKKKKKKKKKKKKKKKKK..",
+    ".....KggK......KggK.....",
+    "....KGGGK.......KKKK....",
+    "....KKKKK...............",
+]
+
+_FROG_NORTH_STEP_R = [
+    "...........KK...........",
+    "..........KPPK..........",
+    ".........KpPPPK.........",
+    "........KPPPPPPK........",
+    ".......KpPPPPPPpK.......",
+    ".....KKKYYYYYYYYKKK.....",
+    "....KppKKKKKKKKKKppK....",
+    "....KGGGGGGGGGGGGGGK....",
+    "....KGGgGGGGGGGGgGGK....",
+    "...KGGGGGGGGGGGGGGGGK...",
+    "..KPPPPPPPPPPPPPPPPPPK..",
+    ".KPPpPPPPPPPPPPPPPPpPPK.",
+    ".KPPpPPPPPPPPPPPPPPpPPK.",
+    ".KPPpPPPPPPPPPPPPPPpPPK.",
+    ".KPPpPPPPPPPPPPPPPPpPPK.",
+    ".KYYYYYYYYYYYYYYYYYYYYK.",
+    "..KKKKKKKKKKKKKKKKKKKK..",
+    ".....KggK......KggK.....",
+    "....KKKK.......KGGGK....",
+    "...............KKKKK....",
+]
+
+_FROG_WEST_IDLE = [
+    "..........KK............",
+    ".........KPPK...........",
+    "........KpPPPK..........",
+    ".......KPPYPPPK.........",
+    "......KpPPPPPPpK........",
+    "....KKKYYYYYYYYKK.......",
+    "...KppKKKKKKKKKKppK.....",
+    "..KGGKWWKGGGGGGGGK......",
+    "..KGGKYYKGGGGGGGGK......",
+    ".KGGGGGGGGGGGGGGGK......",
+    "..KGGGGGGGGGGpPPPK......",
+    "...KgggggGGGGpPPpPK.....",
+    "..KCKKGGGGGGGpPPpPPK....",
+    ".KWCWKMMGGGGKpPPpPPK....",
+    "..KCK..KMMGGKpPPpPPK....",
+    "........KMMKKpPPpPPK....",
+    "........KGGGGKYYYYYK....",
+    ".......KggKKggKKKKK.....",
+    "......KGGGK.KKKK........",
+    "......KKKKK.............",
+]
+
+_FROG_WEST_STEP_L = [
+    "..........KK............",
+    ".........KPPK...........",
+    "........KpPPPK..........",
+    ".......KPPYPPPK.........",
+    "......KpPPPPPPpK........",
+    "....KKKYYYYYYYYKK.......",
+    "...KppKKKKKKKKKKppK.....",
+    "..KGGKWWKGGGGGGGGK......",
+    "..KGGKYYKGGGGGGGGK......",
+    ".KGGGGGGGGGGGGGGGK......",
+    "..KGGGGGGGGGGpPPPK......",
+    "...KgggggGGGGpPPpPK.....",
+    "..KCKKGGGGGGGpPPpPPK....",
+    ".KWCWKMMGGGGKpPPpPPK....",
+    "..KCK..KMMGGKpPPpPPK....",
+    "........KMMKKpPPpPPK....",
+    "........KGGGGKYYYYYK....",
+    ".....KggK...KggKKKK.....",
+    "....KGGGK....KKKK.......",
+    "....KKKKK...............",
+]
+
+_FROG_WEST_STEP_R = [
+    "..........KK............",
+    ".........KPPK...........",
+    "........KpPPPK..........",
+    ".......KPPYPPPK.........",
+    "......KpPPPPPPpK........",
+    "....KKKYYYYYYYYKK.......",
+    "...KppKKKKKKKKKKppK.....",
+    "..KGGKWWKGGGGGGGGK......",
+    "..KGGKYYKGGGGGGGGK......",
+    ".KGGGGGGGGGGGGGGGK......",
+    "..KGGGGGGGGGGpPPPK......",
+    "...KgggggGGGGpPPpPK.....",
+    "..KCKKGGGGGGGpPPpPPK....",
+    ".KWCWKMMGGGGKpPPpPPK....",
+    "..KCK..KMMGGKpPPpPPK....",
+    "........KMMKKpPPpPPK....",
+    "........KGGGGKYYYYYK....",
+    "........KggK..KggKK.....",
+    "........KKKK...KGGGK....",
+    "...............KKKKK....",
+]
+
+def _shift_grid_down(rows: list[str]) -> list[str]:
+    return ["." * len(rows[0])] + rows[:-1]
+
 _FROG_PLAYER_FRAMES: tuple[list[str], ...] = (
-    _center_grid(_FROG_BODY),
-    _center_grid(["." * 20] + _FROG_BODY[:-1]),
-    _center_grid(["." * 20, "." * 20] + _FROG_BODY),
-    _center_grid(_FROG_BODY[:-2] + ["." * 20, "." * 20]),
+    _center_grid(_FROG_SOUTH_IDLE),
+    _center_grid(_FROG_SOUTH_STEP_L),
+    _shift_grid_down(_center_grid(_FROG_SOUTH_IDLE)),
+    _center_grid(_FROG_SOUTH_STEP_R),
 )
+
+_FROG_DIRECTIONAL_FRAMES: dict[str, tuple[list[str], ...]] = {
+    "S": _FROG_PLAYER_FRAMES,
+    "N": (
+        _center_grid(_FROG_NORTH_IDLE),
+        _center_grid(_FROG_NORTH_STEP_L),
+        _shift_grid_down(_center_grid(_FROG_NORTH_IDLE)),
+        _center_grid(_FROG_NORTH_STEP_R),
+    ),
+    "W": (
+        _center_grid(_FROG_WEST_IDLE),
+        _center_grid(_FROG_WEST_STEP_L),
+        _shift_grid_down(_center_grid(_FROG_WEST_IDLE)),
+        _center_grid(_FROG_WEST_STEP_R),
+    ),
+}
 
 # A hooded dark sorcerer authored on a 24x24 source grid: a pointed cowl, a
 # recessed shadowed face with two glowing eyes, layered tier-tinted robe folds
@@ -240,32 +447,62 @@ def _build_warlock_grids() -> tuple[tuple[str, ...], ...]:
 
 _WARLOCK_GRIDS: tuple[tuple[str, ...], ...] = _build_warlock_grids()
 
+_MINION_RAT = [
+    "................",
+    "................",
+    "................",
+    "......KK..KK....",
+    ".....KPPKKPPK...",
+    "....KMMMMMMMMK..",
+    "..KKMMMMMMMMRMK.",
+    ".KMMMMMMMMMMMMWK",
+    "KMMKMMMMMMMMMMKK",
+    "KK.KMMMMMMMMKK..",
+    "...KK.KKKK.KK...",
+    "................",
+]
+
 _MINION_SKULL = [
     "....KKKKKKKK....",
-    "...KSSSSSSSSK...",
-    "..KSWWWWWWWWSSK.",
-    "..KSWKKWWKKWSSK.",
-    "..KSWKKWWKKWSSK.",
-    "..KSWWWWWWWWSSK.",
-    "...KSSWKKWSSSK..",
-    "....KWWWWWWWK...",
+    "...KWWWWWWWWK...",
+    "..KWWWWWWWWWWK..",
+    "..KWKKKWWKKKWK..",
+    "..KWRKKWWKKRWK..",
+    "..KWWWWKKWWWWK..",
+    "...KWWWWWWWWK...",
     "....KWKWKWKWK...",
+    "....KWWWWWWWK...",
     ".....KKKKKKK....",
     "................",
     "................",
 ]
 
 _MINION_BLOB = [
-    ".....KKKKKK.....",
-    "...KKRRRRRRKK...",
-    "..KRRRRRRRRRRK..",
-    ".KRRWWRRRRWWRRK.",
-    ".KRRWKRRRRWKRRK.",
-    "KRRRRRRRRRRRRRRK",
-    "KRRRRRRRRRRRRRRK",
-    "KRRRRRRRRRRRRRRK",
-    ".KRRRRRRRRRRRRK.",
-    "..KKKKKKKKKKKK..",
+    "................",
+    "......KKKK......",
+    "....KKGGGGKK....",
+    "...KGGGGGGGGK...",
+    "..KGGWWGGWWGGK..",
+    "..KGGWKGGWKGGK..",
+    ".KGGGGGGGGGGGGK.",
+    "KGGGGggggggGGGGK",
+    "KGGGggggggggGGGK",
+    ".KKKKKKKKKKKKKK.",
+    "................",
+    "................",
+]
+
+_MINION_BAT = [
+    "....KK....KK....",
+    "....KPK..KPK....",
+    ".KK.KPPKKPPK.KK.",
+    "KPPKKPRPPPRPKKPP",
+    "KPPPPPPPPPPPPPPK",
+    ".KPPKPPPPPPKPPK.",
+    "..KK.KPPPPK.KK..",
+    "......KWWK......",
+    ".......KK.......",
+    "................",
     "................",
     "................",
 ]
@@ -284,6 +521,62 @@ _MINION_BLADE = [
     "..KK..KCCK..KK..",
     "......KCCK......",
 ]
+
+_MINION_ARCHER = [
+    "....KKKKKK......",
+    "...KggggggK..KK.",
+    "..KggYYYYggKKYK.",
+    "..KgKYYYYKgKYKK.",
+    "..KggggggggKYK..",
+    "...KggggggKKYK..",
+    "..KgGGGGGGgKYK..",
+    "..KgGGGGGGgKYK..",
+    "..KggggggggKYK..",
+    "...KMMKKMMKKYK..",
+    "....KK..KK..KK..",
+    "................",
+]
+
+_MINION_WRAITH = [
+    ".....KKKKKK.....",
+    "....KDDDDDDK....",
+    "...KDDCCCCDDK...",
+    "...KDCWCCWCDK...",
+    "...KDDCCCCDDK...",
+    "..KDDDDCCCCDDK..",
+    "..KDDCCCCCCCCK..",
+    "...KDDCCCCCCK...",
+    "....KDDCCCCK....",
+    ".....KDCCDK.....",
+    "......KDCK......",
+    ".......KK.......",
+]
+
+_MINION_GOLEM = [
+    "....KKKKKKKK....",
+    "...KSSSSSSSSK...",
+    "..KSSYSSSSYSSK..",
+    ".KKSSSSSSSSSSKK.",
+    "KDDSSSSSSSSSSDDK",
+    "KDDKSSSSSSSSKDDK",
+    "KDDKSSSSSSSSKDDK",
+    "KDDKSSSSSSSSKDDK",
+    ".KK.KSSSSSSK.KK.",
+    "....KDDKKDDK....",
+    "....KDDKKDDK....",
+    "....KKKKKKKK....",
+]
+
+_MINION_GRIDS: dict[str, list[str]] = {
+    "rat": _MINION_RAT,
+    "skull": _MINION_SKULL,
+    "blob": _MINION_BLOB,
+    "bat": _MINION_BAT,
+    "blade": _MINION_BLADE,
+    "archer": _MINION_ARCHER,
+    "wraith": _MINION_WRAITH,
+    "golem": _MINION_GOLEM,
+}
 
 _NEST_SPAWNER = [
     "....KKKKKKKK....",
@@ -543,6 +836,80 @@ class SpriteFactory:
             self._cache[key] = surf
         return self._cache[key]
 
+    def _load_turnaround_quadrants(self) -> dict[str, pygame.Surface] | None:
+        """Load optional 2x2 character turnaround sheet (Front, Back, Left, Right)."""
+        cache_key = ("mervyn_turnaround_quadrants", self.scale)
+        if cache_key in self._cache:
+            return self._cache[cache_key]  # type: ignore[return-value]
+        sheet_path = (
+            Path(__file__).resolve().parents[2]
+            / "assets"
+            / "sprites"
+            / "mervyn_turnaround.png"
+        )
+        if not sheet_path.is_file():
+            return None
+        try:
+            raw = pygame.image.load(str(sheet_path))
+            if pygame.display.get_surface() is not None:
+                raw = raw.convert_alpha()
+        except pygame.error:
+            return None
+        sw, sh = raw.get_size()
+        hw, hh = sw // 2, sh // 2
+        quad_rects = {
+            "S": pygame.Rect(0, 0, hw, hh),
+            "N": pygame.Rect(hw, 0, hw, hh),
+            "W": pygame.Rect(0, hh, hw, hh),
+            "E": pygame.Rect(hw, hh, hw, hh),
+        }
+        target_side = 28 * max(1, self.scale)
+        quads: dict[str, pygame.Surface] = {}
+        for direction, rect in quad_rects.items():
+            sub = raw.subsurface(rect).copy()
+            # Strip near-white background if opaque JPEG/PNG was saved
+            w, h = sub.get_size()
+            clean = pygame.Surface((w, h), flags=pygame.SRCALPHA)
+            for y in range(h):
+                for x in range(w):
+                    c = sub.get_at((x, y))
+                    if c.a > 0 and not (c.r > 238 and c.g > 238 and c.b > 238):
+                        clean.set_at((x, y), c)
+            bbox = clean.get_bounding_rect()
+            if bbox.width > 0 and bbox.height > 0:
+                clean = clean.subsurface(bbox).copy()
+            scale_ratio = min(
+                target_side / max(1, clean.get_width()),
+                target_side / max(1, clean.get_height()),
+            )
+            nw = max(1, round(clean.get_width() * scale_ratio))
+            nh = max(1, round(clean.get_height() * scale_ratio))
+            fitted = pygame.Surface((target_side, target_side), flags=pygame.SRCALPHA)
+            scaled = pygame.transform.scale(clean, (nw, nh))
+            fitted.blit(scaled, ((target_side - nw) // 2, (target_side - nh) // 2))
+            quads[direction] = fitted
+        self._cache[cache_key] = quads  # type: ignore[assignment]
+        return quads
+
+    def _dir_grids_and_transform(
+        self, facing: str
+    ) -> tuple[tuple[list[str], ...], bool, int]:
+        if facing == "N":
+            return _FROG_DIRECTIONAL_FRAMES["N"], False, 0
+        if facing == "NE":
+            return _FROG_DIRECTIONAL_FRAMES["N"], True, -12
+        if facing == "NW":
+            return _FROG_DIRECTIONAL_FRAMES["N"], False, 12
+        if facing == "E":
+            return _FROG_DIRECTIONAL_FRAMES["W"], True, 0
+        if facing == "SE":
+            return _FROG_DIRECTIONAL_FRAMES["W"], True, -12
+        if facing == "W":
+            return _FROG_DIRECTIONAL_FRAMES["W"], False, 0
+        if facing == "SW":
+            return _FROG_DIRECTIONAL_FRAMES["W"], False, 12
+        return _FROG_DIRECTIONAL_FRAMES["S"], False, 0
+
     def get_player_frames(
         self,
         facing: str = "S",
@@ -553,7 +920,35 @@ class SpriteFactory:
         facing = (facing or "S").upper()
         if facing not in ("N", "S", "E", "W", "NE", "NW", "SE", "SW"):
             facing = "S"
-        frames: list[pygame.Surface] = []
+
+        quads = self._load_turnaround_quadrants()
+        if quads is not None:
+            base_dir = (
+                "N" if facing in ("N", "NE", "NW")
+                else "E" if facing in ("E", "SE")
+                else "W" if facing in ("W", "SW")
+                else "S"
+            )
+            frames = []
+            scale = max(1, self.scale)
+            for idx in range(4):
+                key = (f"player_sheet_{idx}_{facing}_{int(flashing)}_{int(attacking)}", self.scale)
+                if key not in self._cache:
+                    sprite = quads[base_dir].copy()
+                    if flashing:
+                        sprite = self._white_flash(sprite)
+                    if attacking:
+                        self._draw_cast_bolt(sprite, idx, moving)
+                    w, h = sprite.get_size()
+                    bob = pygame.Surface((w, h), flags=pygame.SRCALPHA)
+                    dy = (0, -scale, 0, -scale)[idx] if moving else (0, 0, -scale, 0)[idx]
+                    bob.blit(sprite, (0, dy))
+                    self._cache[key] = bob
+                frames.append(self._cache[key])
+            return frames
+
+        dir_grids, flip_x, tilt_deg = self._dir_grids_and_transform(facing)
+        frames = []
         if attacking:
             for idx in range(4):
                 key = (f"player_cast_{idx}_{facing}_{int(flashing)}", self.scale)
@@ -562,13 +957,20 @@ class SpriteFactory:
                     if flashing:
                         pal["G"] = (248, 64, 64, 255)
                         pal["g"] = (248, 224, 64, 255)
-                    surf = _render_ascii_grid(_FROG_PLAYER_FRAMES[0], pal, self.scale)
+                    surf = _render_ascii_grid(dir_grids[0], pal, self.scale)
                     self._draw_cast_bolt(surf, idx, moving)
-                    self._cache[key] = self._orient(self._finish_entity(surf), facing)
+                    finished = self._finish_entity(surf)
+                    if flip_x:
+                        finished = pygame.transform.flip(finished, True, False)
+                    if tilt_deg:
+                        w, h = finished.get_size()
+                        rot = pygame.transform.rotate(finished, tilt_deg)
+                        finished = pygame.transform.scale(rot, (w, h))
+                    self._cache[key] = finished
                 frames.append(self._cache[key])
             return frames
 
-        for idx, grid in enumerate(_FROG_PLAYER_FRAMES):
+        for idx, grid in enumerate(dir_grids):
             key = (f"player_{idx}_{facing}_{int(flashing)}", self.scale)
             if key not in self._cache:
                 pal = dict(PALETTE)
@@ -576,7 +978,13 @@ class SpriteFactory:
                     pal["G"] = (248, 64, 64, 255)
                     pal["g"] = (248, 224, 64, 255)
                 base = self._finish_entity(_render_ascii_grid(grid, pal, self.scale))
-                self._cache[key] = self._orient(base, facing)
+                if flip_x:
+                    base = pygame.transform.flip(base, True, False)
+                if tilt_deg:
+                    w, h = base.get_size()
+                    rot = pygame.transform.rotate(base, tilt_deg)
+                    base = pygame.transform.scale(rot, (w, h))
+                self._cache[key] = base
             frames.append(self._cache[key])
         return frames
 
@@ -667,37 +1075,12 @@ class SpriteFactory:
 
         pal = dict(PALETTE)
         if frightened:
-            pal["R"] = (72, 168, 248, 255)
-            pal["S"] = (136, 208, 255, 255)
-        match archetype:
-            case "blade" | "bat":
-                grid = _MINION_BLADE
-            case "blob" | "golem" | "rat":
-                grid = _MINION_BLOB
-            case _:
-                grid = _MINION_SKULL
+            for ch in ("R", "G", "g", "P", "p", "M", "S", "D", "Y", "O", "C"):
+                pal[ch] = (72, 168, 248, 255)
+            pal["W"] = (176, 228, 255, 255)
+
+        grid = _MINION_GRIDS.get(archetype, _MINION_SKULL)
         base = self._finish_entity(_render_ascii_grid(grid, pal, self.scale))
-        if not frightened:
-            tint_map = {
-                "wraith": (110, 210, 245, 215),
-                "golem": (175, 188, 212, 255),
-                "rat": (156, 214, 112, 255),
-                "bat": (196, 132, 232, 255),
-                "archer": (244, 214, 148, 255),
-            }
-            tint = tint_map.get(archetype)
-            if tint is not None:
-                base.fill(tint, special_flags=pygame.BLEND_RGBA_MULT)
-            if archetype == "archer":
-                bw, bh = base.get_size()
-                pygame.draw.arc(
-                    base,
-                    (248, 216, 64, 255),
-                    pygame.Rect(int(bw * 0.62), 2, max(4, bw // 3), bh - 4),
-                    -1.3,
-                    1.3,
-                    max(1, self.scale),
-                )
         w, h = base.get_size()
         scale = max(1, self.scale)
 
@@ -735,16 +1118,64 @@ class SpriteFactory:
                         bubble, (240, 255, 240, 190), (bx, by), max(1, scale)
                     )
                 frames.append(bubble)
+        elif archetype == "bat":
+            wing_scales = ((1.0, 1.0), (0.86, 1.12), (0.72, 1.22), (0.86, 1.12))
+            y_offsets = (0, -scale, scale, -scale)
+            frames = []
+            for (sx, sy), dy in zip(wing_scales, y_offsets, strict=True):
+                flap = pygame.Surface((w, h), flags=pygame.SRCALPHA)
+                scaled = pygame.transform.scale(
+                    base, (max(1, int(w * sx)), max(1, int(h * sy)))
+                )
+                flap.blit(scaled, ((w - scaled.get_width()) // 2, dy))
+                frames.append(flap)
+        elif archetype == "rat":
+            frames = []
+            for i in range(4):
+                scamper = pygame.Surface((w, h), flags=pygame.SRCALPHA)
+                dx = (-scale, 0, scale, 0)[i]
+                dy = (0, -scale, 0, scale)[i]
+                scamper.blit(base, (dx, dy))
+                frames.append(scamper)
+        elif archetype == "archer":
+            frames = []
+            for i in range(4):
+                aim = pygame.Surface((w, h), flags=pygame.SRCALPHA)
+                aim.blit(base, (0, (0, -scale, 0, scale)[i]))
+                if i in (1, 2):
+                    arrow_x = int(w * (0.72 if i == 1 else 0.84))
+                    arrow_y = int(h * 0.48)
+                    pygame.draw.line(
+                        aim,
+                        (248, 232, 96, 255),
+                        (int(w * 0.45), arrow_y),
+                        (arrow_x, arrow_y),
+                        max(1, scale),
+                    )
+                frames.append(aim)
+        elif archetype == "wraith":
+            frames = []
+            for i in range(4):
+                drift = pygame.Surface((w, h), flags=pygame.SRCALPHA)
+                dx = (0, scale, 0, -scale)[i]
+                dy = (-scale, 0, scale, 0)[i]
+                drift.blit(base, (dx, dy))
+                frames.append(drift)
+        elif archetype == "golem":
+            frames = []
+            for i in range(4):
+                stomp = pygame.Surface((w, h), flags=pygame.SRCALPHA)
+                dx = (-scale, 0, scale, 0)[i]
+                dy = (-scale, scale, 0, scale)[i]
+                stomp.blit(base, (dx, dy))
+                frames.append(stomp)
         else:
             frames = []
             for i in range(4):
                 bobbing = pygame.Surface((w, h), flags=pygame.SRCALPHA)
-                bobbing.blit(base, (0, (0, -scale, 0, scale)[i]))
-                for ex in (int(w * 0.36), int(w * 0.64)):
-                    glow_r = max(1, scale + (i // 2))
-                    pygame.draw.circle(
-                        bobbing, (255, 64, 80, 220), (ex, int(h * 0.34)), glow_r
-                    )
+                dx = (0, -scale, scale, 0)[i]
+                dy = (0, -scale, 0, scale)[i]
+                bobbing.blit(base, (dx, dy))
                 frames.append(bobbing)
 
         if hit:
