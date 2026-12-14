@@ -15,6 +15,7 @@ from src.core.dungeon_gen import (
     WALL_MARGIN,
     Direction,
     DungeonLevel,
+    EnemyProjectile,
     Minion,
     Rect,
     RoomState,
@@ -489,6 +490,24 @@ def step_room_simulation(
                     nx, ny = -nx, -ny
                 elif d < 125.0:
                     nx, ny = -ny * 0.75, nx * 0.75
+                minion.attack_cooldown = max(0.0, minion.attack_cooldown - dt)
+                if (
+                    minion.attack_cooldown <= 0.0
+                    and 28.0 <= d <= 240.0
+                    and not _segment_hits_any(minion.x, minion.y, player.x, player.y, walls)
+                ):
+                    arrow_speed = 165.0
+                    room.enemy_projectiles.append(
+                        EnemyProjectile(
+                            x=minion.x + (dx / d) * 10.0,
+                            y=minion.y + (dy / d) * 10.0,
+                            vx=(dx / d) * arrow_speed,
+                            vy=(dy / d) * arrow_speed,
+                            damage=max(4.0, minion.damage * 0.85),
+                            remaining_range=260.0,
+                        )
+                    )
+                    minion.attack_cooldown = 2.1
             elif minion.archetype in ("bat", "wraith"):
                 wobble = math.sin((minion.x + minion.y) * 0.05 + minion.minion_id) * 0.45
                 nx, ny = nx - ny * wobble, ny + nx * wobble
@@ -530,6 +549,29 @@ def step_room_simulation(
                     player.score += int(25 * score_multiplier)
 
     room.minions[:] = [m for m in room.minions if m.alive]
+
+    for arrow in room.enemy_projectiles:
+        if not arrow.alive:
+            continue
+        step_dist = math.hypot(arrow.vx * dt, arrow.vy * dt)
+        prev_x, prev_y = arrow.x, arrow.y
+        arrow.x += arrow.vx * dt
+        arrow.y += arrow.vy * dt
+        arrow.remaining_range -= step_dist
+        if (
+            arrow.remaining_range <= 0.0
+            or not (0.0 <= arrow.x <= PLAYFIELD_W and 0.0 <= arrow.y <= PLAYFIELD_H)
+            or _segment_hits_any(prev_x, prev_y, arrow.x, arrow.y, walls)
+        ):
+            arrow.alive = False
+            continue
+        if _dist_sq(arrow.x, arrow.y, player.x, player.y) <= (PLAYER_RADIUS + 3.0) ** 2:
+            arrow.alive = False
+            if player.invuln_timer <= 0.0:
+                events.damage_taken += arrow.damage
+                player.invuln_timer = 0.65
+
+    room.enemy_projectiles[:] = [a for a in room.enemy_projectiles if a.alive]
 
     for crystal in room.crystals:
         if crystal.infinite:

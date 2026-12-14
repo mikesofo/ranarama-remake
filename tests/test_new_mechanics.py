@@ -497,3 +497,67 @@ def test_mervyn_and_all_eight_minion_archetypes_have_distinct_sprites() -> None:
         assert len(frames) == 4
         signatures.add(pygame.image.tobytes(frames[0], "RGBA"))
     assert len(signatures) == 8
+
+
+def test_bone_archer_fires_aimed_arrows_that_damage_player() -> None:
+    import random
+
+    from src.core.dungeon_gen import Minion, generate_dungeon_level
+    from src.systems.combat_sim import PlayerSimState, step_room_simulation
+
+    level = generate_dungeon_level(42, 0)
+    room = level.rooms[level.spawn_coord]
+    room.generators.clear()
+    room.minions.clear()
+    room.enemy_projectiles.clear()
+    room.wall_rects.clear()
+
+    player = PlayerSimState(room_coord=level.spawn_coord, x=240.0, y=180.0)
+    archer = Minion(
+        minion_id=99,
+        archetype="archer",
+        x=360.0,
+        y=180.0,
+        vx=0.0,
+        vy=0.0,
+        hp=25.0,
+        damage=12.0,
+        speed=48.0,
+        attack_cooldown=0.05,
+    )
+    room.minions.append(archer)
+
+    rng = random.Random(7)
+    projectiles = []
+    step_room_simulation(
+        level=level,
+        player=player,
+        projectiles=projectiles,
+        move_x=0.0,
+        move_y=0.0,
+        fire_pressed=False,
+        weapon_stats={},
+        rng=rng,
+        dt=0.1,
+    )
+    assert len(room.enemy_projectiles) == 1
+    arrow = room.enemy_projectiles[0]
+    assert arrow.vx < 0.0
+
+    # Advance simulation until the arrow reaches Mervyn
+    total_dmg = 0.0
+    for _ in range(25):
+        ev = step_room_simulation(
+            level=level,
+            player=player,
+            projectiles=projectiles,
+            move_x=0.0,
+            move_y=0.0,
+            fire_pressed=False,
+            weapon_stats={},
+            rng=rng,
+            dt=0.05,
+        )
+        total_dmg += ev.damage_taken
+    assert total_dmg > 0.0
+    assert len(room.enemy_projectiles) == 0

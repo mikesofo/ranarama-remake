@@ -1128,6 +1128,7 @@ class GameApp:
                 room = self.current_level.rooms[self.player.room_coord]
                 room.minions.clear()
                 room.generators.clear()
+                room.enemy_projectiles.clear()
                 if room.warlock is not None and not room.warlock.defeated:
                     room.warlock.defeated = True
                 self.projectiles.clear()
@@ -2901,6 +2902,15 @@ class GameApp:
                 ty = int(proj.y - proj.vy * 0.020 * k)
                 pygame.draw.circle(self.screen, dot, (tx, ty), 2 if k == 1 else 1)
             self.screen.blit(proj_spr, proj_spr.get_rect(center=(int(proj.x), int(proj.y))))
+
+        for arrow in room.enemy_projectiles:
+            spd = math.hypot(arrow.vx, arrow.vy) or 1.0
+            ux, uy = arrow.vx / spd, arrow.vy / spd
+            tip_x, tip_y = int(arrow.x + ux * 6.0), int(arrow.y + uy * 6.0)
+            tail_x, tail_y = int(arrow.x - ux * 6.0), int(arrow.y - uy * 6.0)
+            pygame.draw.line(self.screen, (184, 128, 64), (tail_x, tail_y), (tip_x, tip_y), 2)
+            pygame.draw.circle(self.screen, (248, 224, 96), (tail_x, tail_y), 2)
+            pygame.draw.circle(self.screen, (232, 240, 248), (tip_x, tip_y), 2)
 
         if self.ticks < self.muzzle_flash_until:
             flash = self.sprites.get_cast_flash(p_tier)

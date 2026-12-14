@@ -163,6 +163,18 @@ class Minion:
     damage: float
     speed: float
     alive: bool = True
+    attack_cooldown: float = 1.4
+
+
+@dataclass(slots=True)
+class EnemyProjectile:
+    x: float
+    y: float
+    vx: float
+    vy: float
+    damage: float
+    remaining_range: float
+    alive: bool = True
 
 
 @dataclass(slots=True)
@@ -201,6 +213,7 @@ class RoomState:
     minions: list[Minion] = field(default_factory=list)
     warlock: Warlock | None = None
     active_runes: list[ActiveRuneDrop] = field(default_factory=list)
+    enemy_projectiles: list[EnemyProjectile] = field(default_factory=list)
     wall_rects: list[Rect] = field(default_factory=list)
     decorations: list[Decoration] = field(default_factory=list)
     sigils: list[CursedSigil] = field(default_factory=list)
