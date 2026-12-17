@@ -24,3 +24,5 @@ kilo.jsonc
 .build-cache/
 build/
 dist/
+wheels/
+*.egg-info/

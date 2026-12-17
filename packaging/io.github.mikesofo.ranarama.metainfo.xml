@@ -3,9 +3,14 @@
   <id>io.github.mikesofo.ranarama</id>
   <name>Ranarama</name>
   <summary>Modern remake of Graftgold 1987 arcade dungeon crawler</summary>
+  <developer id="io.github.mikesofo"><name>Michalis Sofopoulos</name></developer>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>MIT</project_license>
+  <description>
+    <p>Modern Python and pygame-ce remake of Graftgold 1987 arcade dungeon crawler Ranarama, featuring procedural multi-level dungeons, four spell schools, Warlock anagram banishment rituals, dual Chiptune and Metal soundtrack suites, and full keyboard and gamepad support.</p>
+  </description>
   <launchable type="desktop-id">io.github.mikesofo.ranarama.desktop</launchable>
   <url type="homepage">https://github.com/mikesofo/ranarama-remake</url>
+  <content_rating type="oars-1.1" />
   <releases><release version="1.0.0" date="2026-12-17"/></releases>
 </component>
