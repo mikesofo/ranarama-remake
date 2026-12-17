@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Ranarama
+Comment=1987 Arcade Dungeon Crawler Remake
+Exec=ranarama-remake
+Icon=io.github.mikesofo.ranarama
+Categories=Game;ArcadeGame;
+Terminal=false

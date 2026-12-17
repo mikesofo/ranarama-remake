@@ -21,3 +21,6 @@ savegame_ranarama.json
 ai/
 AGENTS.md
 kilo.jsonc
+.build-cache/
+build/
+dist/

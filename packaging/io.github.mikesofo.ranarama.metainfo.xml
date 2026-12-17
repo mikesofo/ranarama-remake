@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.mikesofo.ranarama</id>
+  <name>Ranarama</name>
+  <summary>Modern remake of Graftgold 1987 arcade dungeon crawler</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <launchable type="desktop-id">io.github.mikesofo.ranarama.desktop</launchable>
+  <url type="homepage">https://github.com/mikesofo/ranarama-remake</url>
+  <releases><release version="1.0.0" date="2026-12-17"/></releases>
+</component>
