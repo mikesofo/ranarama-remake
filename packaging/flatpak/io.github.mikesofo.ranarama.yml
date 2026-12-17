@@ -1,0 +1,30 @@
+id: io.github.mikesofo.ranarama
+runtime: org.freedesktop.Platform
+runtime-version: "24.08"
+sdk: org.freedesktop.Sdk
+command: ranarama-remake
+finish-args:
+  - --share=ipc
+  - --socket=fallback-x11
+  - --socket=wayland
+  - --socket=pulseaudio
+  - --device=dri
+  - --device=all
+  - --env=SDL_VIDEODRIVER=wayland,x11
+  - --env=PYGAME_HIDE_SUPPORT_PROMPT=1
+modules:
+  - name: ranarama-remake
+    buildsystem: simple
+    build-commands:
+      - pip3 install --verbose --exists-action=i --no-index --find-links="file://${PWD}/wheels" --prefix=${FLATPAK_DEST} pygame-ce numpy || pip3 install --prefix=${FLATPAK_DEST} pygame-ce numpy
+      - install -d ${FLATPAK_DEST}/share/ranarama-remake
+      - cp -r main.py src assets data ${FLATPAK_DEST}/share/ranarama-remake/
+      - install -dm755 ${FLATPAK_DEST}/bin
+      - printf "#!/usr/bin/env bash\ncd /app/share/ranarama-remake\nexec python3 /app/share/ranarama-remake/main.py \"\$@\"\n" > ${FLATPAK_DEST}/bin/ranarama-remake
+      - chmod 755 ${FLATPAK_DEST}/bin/ranarama-remake
+      - install -Dm644 packaging/io.github.mikesofo.ranarama.desktop ${FLATPAK_DEST}/share/applications/io.github.mikesofo.ranarama.desktop
+      - install -Dm644 packaging/io.github.mikesofo.ranarama.metainfo.xml ${FLATPAK_DEST}/share/metainfo/io.github.mikesofo.ranarama.metainfo.xml
+      - install -Dm644 packaging/ranarama-remake.png ${FLATPAK_DEST}/share/icons/hicolor/256x256/apps/io.github.mikesofo.ranarama.png
+    sources:
+      - type: dir
+        path: ../..
