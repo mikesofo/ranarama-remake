@@ -1,0 +1,26 @@
+# Maintainer: Michalis Sofopoulos <mikesofo@users.noreply.github.com>
+pkgname=ranarama-remake
+pkgver=1.0.0
+pkgrel=2
+pkgdesc="Modern Python / pygame-ce remake of Graftgold 1987 arcade dungeon crawler Ranarama"
+arch=("x86_64")
+url="https://github.com/mikesofo/ranarama-remake"
+license=("MIT")
+depends=("python" "python-numpy" "sdl2" "sdl2_image" "sdl2_mixer" "sdl2_ttf")
+makedepends=("python-pip" "python-setuptools" "python-wheel")
+source=("${pkgname}-${pkgver}.tar.gz::https://github.com/mikesofo/ranarama-remake/archive/refs/tags/v${pkgver}.tar.gz")
+sha256sums=('039bf012bc3fbae1523525a206f0246cfaf1ec27baa8847121e6652dbfdf9ceb')
+
+package() {
+  cd "${srcdir}/${pkgname}-${pkgver}"
+  install -d "${pkgdir}/opt/${pkgname}"
+  cp -r main.py src assets data "${pkgdir}/opt/${pkgname}/"
+  python -m venv --system-site-packages "${pkgdir}/opt/${pkgname}/venv"
+  "${pkgdir}/opt/${pkgname}/venv/bin/pip" install --no-cache-dir "pygame-ce>=2.5.0"
+  install -dm755 "${pkgdir}/usr/bin" "${pkgdir}/usr/share/applications" "${pkgdir}/usr/share/icons/hicolor/256x256/apps" "${pkgdir}/usr/share/licenses/${pkgname}"
+  printf "#!/usr/bin/env bash\ncd /opt/ranarama-remake\nexec /opt/ranarama-remake/venv/bin/python /opt/ranarama-remake/main.py \"\$@\"\n" > "${pkgdir}/usr/bin/${pkgname}"
+  chmod 755 "${pkgdir}/usr/bin/${pkgname}"
+  printf "[Desktop Entry]\nType=Application\nName=Ranarama\nComment=1987 Arcade Dungeon Crawler Remake\nExec=ranarama-remake\nIcon=ranarama-remake\nCategories=Game;ArcadeGame;\nTerminal=false\n" > "${pkgdir}/usr/share/applications/${pkgname}.desktop"
+  "${pkgdir}/opt/${pkgname}/venv/bin/python" -c "import pygame; pygame.init(); s=pygame.Surface((256,256)); s.fill((22,26,38)); pygame.draw.circle(s,(68,184,92),(128,140),64); pygame.image.save(s, \"${pkgdir}/usr/share/icons/hicolor/256x256/apps/${pkgname}.png\")"
+  printf "MIT License\nCopyright (c) 2026 Michalis Sofopoulos\n" > "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+}

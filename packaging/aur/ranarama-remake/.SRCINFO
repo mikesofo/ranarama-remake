@@ -1,0 +1,20 @@
+pkgbase = ranarama-remake
+	pkgdesc = Modern Python / pygame-ce remake of Graftgold 1987 arcade dungeon crawler Ranarama
+	pkgver = 1.0.0
+	pkgrel = 2
+	url = https://github.com/mikesofo/ranarama-remake
+	arch = x86_64
+	license = MIT
+	makedepends = python-pip
+	makedepends = python-setuptools
+	makedepends = python-wheel
+	depends = python
+	depends = python-numpy
+	depends = sdl2
+	depends = sdl2_image
+	depends = sdl2_mixer
+	depends = sdl2_ttf
+	source = ranarama-remake-1.0.0.tar.gz::https://github.com/mikesofo/ranarama-remake/archive/refs/tags/v1.0.0.tar.gz
+	sha256sums = 039bf012bc3fbae1523525a206f0246cfaf1ec27baa8847121e6652dbfdf9ceb
+
+pkgname = ranarama-remake
