@@ -749,9 +749,9 @@ class GameApp:
             self.word_editor = None
         elif key == pygame.K_BACKSPACE:
             editor.backspace()
-        elif key in (pygame.K_LEFT, pygame.K_a):
+        elif key == pygame.K_LEFT:
             editor.move(-1)
-        elif key in (pygame.K_RIGHT, pygame.K_d):
+        elif key == pygame.K_RIGHT:
             editor.move(1)
         else:
             ch = event.unicode.upper() if event.unicode else ""

@@ -561,3 +561,26 @@ def test_bone_archer_fires_aimed_arrows_that_damage_player() -> None:
         total_dmg += ev.damage_taken
     assert total_dmg > 0.0
     assert len(room.enemy_projectiles) == 0
+
+
+def test_custom_ritual_word_editor_accepts_a_and_d_keys() -> None:
+    import pygame
+
+    from src.render.game_app import GameApp
+
+    app = GameApp(master_seed=42, headless=True)
+    try:
+        app._start_word_edit()
+        assert app.word_editor is not None
+        for ch in ("A", "D", "A", "M", "A", "N", "T", "S"):
+            ev = pygame.event.Event(
+                pygame.KEYDOWN,
+                {"key": getattr(pygame, f"K_{ch.lower()}"), "unicode": ch},
+            )
+            app._handle_word_edit_key(ev)
+        ret = pygame.event.Event(pygame.KEYDOWN, {"key": pygame.K_RETURN, "unicode": "\r"})
+        app._handle_word_edit_key(ret)
+        assert app.word_editor is None
+        assert app.ritual_word == "ADAMANTS"
+    finally:
+        pygame.quit()
