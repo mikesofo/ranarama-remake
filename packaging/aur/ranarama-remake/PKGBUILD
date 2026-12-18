@@ -9,7 +9,7 @@ license=("MIT")
 depends=("python" "python-numpy" "sdl2" "sdl2_image" "sdl2_mixer" "sdl2_ttf")
 makedepends=("python-pip" "python-setuptools" "python-wheel")
 source=("${pkgname}-${pkgver}.tar.gz::https://github.com/mikesofo/ranarama-remake/archive/refs/tags/v${pkgver}.tar.gz")
-sha256sums=('039bf012bc3fbae1523525a206f0246cfaf1ec27baa8847121e6652dbfdf9ceb')
+sha256sums=('be8a54c336b519b838b7b0bce6e23e52dbd3ecf64b51451257ce9cd057b3fd7c')
 
 package() {
   cd "${srcdir}/${pkgname}-${pkgver}"
