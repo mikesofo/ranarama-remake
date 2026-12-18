@@ -1747,6 +1747,7 @@ class GameApp:
         p_tier = int(weapon_stats["tier"])
         active_def_tier = int(self.loadout.get_spell("defensive").get("tier", 1))
         prev_proj = [(p.x, p.y) for p in self.projectiles]
+        prev_px, prev_py = self.player.x, self.player.y
         events = step_room_simulation(
             level=self.current_level,
             player=self.player,
@@ -1770,9 +1771,19 @@ class GameApp:
         ):
             self._refresh_minimap()
 
+        moved_dist = math.hypot(self.player.x - prev_px, self.player.y - prev_py)
         self.player_moving = (mx * mx + my * my) > 0.0
         if self.player_moving:
             self.facing = self._facing_name(self.player.facing_x, self.player.facing_y)
+        step_timer = getattr(self, "_step_timer", 0.0)
+        if self.player_moving and moved_dist > 0.05 and not events.room_changed:
+            step_timer -= dt
+            if step_timer <= 0.0:
+                self.sound.play_sfx("footstep")
+                step_timer = 0.22
+        else:
+            step_timer = min(step_timer, 0.05)
+        self._step_timer = step_timer
 
         nonlethal_hits = self._refresh_hit_flash(
             self.current_level.rooms[self.player.room_coord]

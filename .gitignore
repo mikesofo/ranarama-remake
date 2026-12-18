@@ -30,3 +30,4 @@ wheels/
 build-flatpak/
 flatpak-repo/
 .flatpak-builder/
+assets/soundfonts/

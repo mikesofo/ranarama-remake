@@ -75,6 +75,7 @@ SFX_NAMES: frozenset[str] = frozenset(
         "ritual_lose",
         "player_hurt",
         "room_jump",
+        "footstep",
     }
 )
 
@@ -2361,6 +2362,10 @@ def _build_sfx(name: str, sample_rate: int) -> array.array:
         )
         whoosh = _sweep(220.0, 660.0, 0.13, sample_rate, "pulse", duty=0.25, volume=0.18)
         samples = _mix(hop, whoosh)
+    elif name == "footstep":
+        thud = _sweep(155.0, 82.0, 0.036, sample_rate, "triangle", volume=0.15, attack=0.002, release=0.018)
+        tap = _noise_burst(0.026, sample_rate, seed=31, volume=0.09, attack=0.001, release=0.012, decay=2.2)
+        samples = _mix(thud, tap)
     else:
         raise ValueError(f"unknown sound effect: {name!r}")
     return _clamp(samples)

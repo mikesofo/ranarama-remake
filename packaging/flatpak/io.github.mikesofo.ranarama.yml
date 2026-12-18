@@ -18,7 +18,7 @@ modules:
     build-commands:
       - pip3 install --verbose --exists-action=i --no-index --find-links="file://${PWD}/wheels" --prefix=${FLATPAK_DEST} pygame-ce numpy || pip3 install --prefix=${FLATPAK_DEST} pygame-ce numpy
       - install -d ${FLATPAK_DEST}/share/ranarama-remake
-      - cp -r main.py src assets data ${FLATPAK_DEST}/share/ranarama-remake/
+      - cp -r main.py src assets data ${FLATPAK_DEST}/share/ranarama-remake/ && rm -rf ${FLATPAK_DEST}/share/ranarama-remake/assets/soundfonts
       - install -dm755 ${FLATPAK_DEST}/bin
       - printf "#!/usr/bin/env bash\ncd /app/share/ranarama-remake\nexec python3 /app/share/ranarama-remake/main.py \"\$@\"\n" > ${FLATPAK_DEST}/bin/ranarama-remake
       - chmod 755 ${FLATPAK_DEST}/bin/ranarama-remake
