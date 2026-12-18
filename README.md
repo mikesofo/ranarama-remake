@@ -1,12 +1,12 @@
 ## Poster & Screenshots
 
 <p align="center">
-  <img src="assets/screenshots/poster.png" alt="Ranarama Remake Poster" width="480" />
+  <img src="docs/media/poster.jpg" alt="Ranarama Remake Poster" width="480" />
 </p>
 
-| Gameplay | Banishment Ritual |
-| :---: | :---: |
-| <img src="assets/screenshots/gameplay_1.png" alt="Dungeon Exploration" width="400" /> | <img src="assets/screenshots/gameplay_2.png" alt="Warlock Anagram Ritual" width="400" /> |
+| Dungeon Exploration | Spell Combat | Anagram Banishment Ritual |
+| :---: | :---: | :---: |
+| <img src="docs/media/gameplay1.jpg" alt="Gameplay 1 - Dungeon Exploration" width="280" /> | <img src="docs/media/gameplay2.jpg" alt="Gameplay 2 - Spell Combat" width="280" /> | <img src="docs/media/gameplay3.jpg" alt="Gameplay 3 - Warlock Anagram Battle" width="280" /> |
 
 ### Arch Linux / Manjaro (From PKGBUILD)
 ```bash
