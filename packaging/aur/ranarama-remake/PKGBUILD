@@ -1,7 +1,7 @@
 # Maintainer: Michalis Sofopoulos <mikesofo@users.noreply.github.com>
 pkgname=ranarama-remake
-pkgver=1.0.0
-pkgrel=2
+pkgver=1.1.0
+pkgrel=1
 pkgdesc="Modern Python / pygame-ce remake of Graftgold 1987 arcade dungeon crawler Ranarama"
 arch=("x86_64")
 url="https://github.com/mikesofo/ranarama-remake"

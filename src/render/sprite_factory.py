@@ -1304,20 +1304,125 @@ class SpriteFactory:
         return self._cache[key]
 
     def get_rune_sprite(self, rune_type: str) -> pygame.Surface:
+        return self.get_spell_rune_sprite(None, rune_type)
+
+    def get_spell_rune_sprite(
+        self, spell_id: str | None, rune_type: str = "GOLD"
+    ) -> pygame.Surface:
         rune_key = rune_type.upper()
-        key = (f"rune_{rune_key}", self.scale)
+        sid_key = (spell_id or f"base_{rune_key}").lower()
+        key = (f"spell_rune_{sid_key}_{rune_key}", self.scale)
         if key not in self._cache:
             color_map = {
-                "RED": (232, 48, 64, 255),
-                "BLUE": (56, 144, 248, 255),
-                "GREEN": (56, 216, 88, 255),
-                "GOLD": (248, 212, 48, 255),
+                "RED": (236, 56, 72, 255),
+                "BLUE": (64, 152, 252, 255),
+                "GREEN": (64, 220, 96, 255),
+                "GOLD": (248, 212, 52, 255),
             }
-            pal = dict(PALETTE)
-            pal["X"] = color_map.get(rune_key, (220, 220, 220, 255))
-            self._cache[key] = self._finish_entity(
-                _render_ascii_grid(_RUNE_BASE, pal, self.scale)
-            )
+            dark_map = {
+                "RED": (112, 20, 32, 255),
+                "BLUE": (24, 56, 124, 255),
+                "GREEN": (22, 92, 40, 255),
+                "GOLD": (116, 88, 16, 255),
+            }
+            fg = color_map.get(rune_key, (224, 224, 232, 255))
+            sh = dark_map.get(rune_key, (64, 68, 84, 255))
+            sigil_col = (255, 250, 224, 255)
+            slate = (22, 26, 38, 255)
+            ink = (10, 12, 18, 255)
+
+            # 12x12 carved 1987 Graftgold rune tablet with unique 6x6 sigil per spell
+            surf = pygame.Surface((12, 12), flags=pygame.SRCALPHA)
+            for y in range(12):
+                for x in range(12):
+                    edge = x in (0, 11) or y in (0, 11)
+                    corner = (x in (0, 11)) and (y in (0, 11))
+                    if corner:
+                        continue
+                    if edge:
+                        surf.set_at((x, y), ink)
+                    elif x in (1, 10) or y in (1, 10):
+                        surf.set_at((x, y), fg if (x == 1 or y == 1) else sh)
+                    else:
+                        surf.set_at((x, y), slate)
+
+            # Deterministic 6x6 Graftgold rune sigil inside (3..8, 3..8)
+            h = 2166136261
+            for ch in sid_key:
+                h = ((h ^ ord(ch)) * 16777619) & 0xFFFFFFFF
+
+            # Vertical / diagonal stem + symmetric arcane branches
+            pattern = h % 8
+            if pattern == 0:
+                # Trident / pitchfork rune
+                for y in range(3, 9):
+                    surf.set_at((5, y), sigil_col)
+                    surf.set_at((6, y), sigil_col)
+                for y in range(3, 6):
+                    surf.set_at((3, y), sigil_col)
+                    surf.set_at((8, y), sigil_col)
+                surf.set_at((4, 5), sigil_col)
+                surf.set_at((7, 5), sigil_col)
+            elif pattern == 1:
+                # Hourglass / Othala diamond rune
+                for i in range(6):
+                    surf.set_at((3 + i, 3), sigil_col)
+                    surf.set_at((3 + i, 8), sigil_col)
+                    surf.set_at((3 + i, 3 + i), sigil_col)
+                    surf.set_at((8 - i, 3 + i), sigil_col)
+            elif pattern == 2:
+                # Crown / Ansuz twin-barb rune
+                for y in range(3, 9):
+                    surf.set_at((4, y), sigil_col)
+                surf.set_at((5, 3), sigil_col)
+                surf.set_at((6, 4), sigil_col)
+                surf.set_at((7, 5), sigil_col)
+                surf.set_at((5, 6), sigil_col)
+                surf.set_at((6, 7), sigil_col)
+                surf.set_at((7, 8), sigil_col)
+            elif pattern == 3:
+                # Solar cross / wheel rune
+                for i in range(3, 9):
+                    surf.set_at((5, i), sigil_col)
+                    surf.set_at((i, 5), sigil_col)
+                surf.set_at((4, 4), sigil_col)
+                surf.set_at((7, 4), sigil_col)
+                surf.set_at((4, 7), sigil_col)
+                surf.set_at((7, 7), sigil_col)
+            elif pattern == 4:
+                # Lightning / Sowilo zigzag rune
+                for pt in ((7, 3), (6, 3), (5, 4), (4, 5), (5, 5), (6, 6), (7, 7), (6, 8), (5, 8), (4, 8)):
+                    surf.set_at(pt, sigil_col)
+            elif pattern == 5:
+                # Chalice / Algiz elk-horn rune
+                for y in range(4, 9):
+                    surf.set_at((5, y), sigil_col)
+                    surf.set_at((6, y), sigil_col)
+                surf.set_at((3, 3), sigil_col)
+                surf.set_at((4, 4), sigil_col)
+                surf.set_at((8, 3), sigil_col)
+                surf.set_at((7, 4), sigil_col)
+            elif pattern == 6:
+                # Ingwaz / twin-chevron ward rune
+                for pt in ((5, 3), (6, 3), (4, 4), (7, 4), (3, 5), (8, 5), (4, 6), (7, 6), (5, 7), (6, 7), (4, 8), (7, 8)):
+                    surf.set_at(pt, sigil_col)
+            else:
+                # Spiral / Jera twin-hook rune
+                for pt in ((4, 3), (5, 3), (6, 3), (3, 4), (3, 5), (5, 5), (6, 6), (8, 6), (8, 7), (5, 8), (6, 8), (7, 8)):
+                    surf.set_at(pt, sigil_col)
+
+            # Tier/variant accent pips so all 32 spell IDs remain visually distinct
+            bit_slots = ((3, 3), (8, 3), (3, 8), (8, 8), (5, 4), (6, 7))
+            for b_idx, (bx, by) in enumerate(bit_slots):
+                if (h >> (b_idx + 4)) & 1:
+                    surf.set_at((bx, by), fg)
+
+            if self.scale == 1:
+                self._cache[key] = surf
+            else:
+                self._cache[key] = pygame.transform.scale(
+                    surf, (12 * self.scale, 12 * self.scale)
+                )
         return self._cache[key]
 
     def get_glyph_sprite(

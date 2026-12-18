@@ -27,3 +27,6 @@ dist/
 wheels/
 *.egg-info/
 *.egg-info/
+build-flatpak/
+flatpak-repo/
+.flatpak-builder/

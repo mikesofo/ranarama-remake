@@ -39,6 +39,8 @@ INFINITE_CRYSTAL_COOLDOWN = 3.0
 CRYSTAL_PULL_RADIUS = 48.0
 CRYSTAL_PULL_SPEED = 70.0
 WARLOCK_RETREAT_SPEED = 90.0
+WARLOCK_PATROL_SPEED = 38.0
+WARLOCK_CAST_WINDUP = 0.45
 RUNE_BLINK_FAST_TTL = 3.0
 RUNE_BLINK_FAST_TICKS = 6
 RUNE_BLINK_SLOW_TICKS = 24
@@ -252,6 +254,7 @@ class SimEvents:
     energy_gained: float = 0.0
     damage_taken: float = 0.0
     runes_collected: list[RuneType] = field(default_factory=list)
+    spell_runes_collected: list[str] = field(default_factory=list)
     triggered_warlock: Warlock | None = None
     room_changed: bool = False
     minions_killed: int = 0
@@ -553,18 +556,49 @@ def step_room_simulation(
     for arrow in room.enemy_projectiles:
         if not arrow.alive:
             continue
+        if arrow.turn_rate > 0.0:
+            to_px = player.x - arrow.x
+            to_py = player.y - arrow.y
+            td = math.hypot(to_px, to_py)
+            spd = math.hypot(arrow.vx, arrow.vy)
+            if td > 1e-4 and spd > 1e-4:
+                cur_ang = math.atan2(arrow.vy, arrow.vx)
+                des_ang = math.atan2(to_py, to_px)
+                diff = (des_ang - cur_ang + math.pi) % (2.0 * math.pi) - math.pi
+                max_step = arrow.turn_rate * dt
+                cur_ang += max(-max_step, min(max_step, diff))
+                arrow.vx = math.cos(cur_ang) * spd
+                arrow.vy = math.sin(cur_ang) * spd
+
         step_dist = math.hypot(arrow.vx * dt, arrow.vy * dt)
         prev_x, prev_y = arrow.x, arrow.y
-        arrow.x += arrow.vx * dt
-        arrow.y += arrow.vy * dt
+        next_x = prev_x + arrow.vx * dt
+        next_y = prev_y + arrow.vy * dt
         arrow.remaining_range -= step_dist
-        if (
-            arrow.remaining_range <= 0.0
-            or not (0.0 <= arrow.x <= PLAYFIELD_W and 0.0 <= arrow.y <= PLAYFIELD_H)
-            or _segment_hits_any(prev_x, prev_y, arrow.x, arrow.y, walls)
-        ):
-            arrow.alive = False
-            continue
+
+        hit_x = not (8.0 <= next_x <= PLAYFIELD_W - 8.0) or _segment_hits_any(prev_x, prev_y, next_x, prev_y, walls)
+        hit_y = not (8.0 <= next_y <= PLAYFIELD_H - 8.0) or _segment_hits_any(prev_x, prev_y, prev_x, next_y, walls)
+        if (hit_x or hit_y) and arrow.bounces_left > 0:
+            arrow.bounces_left -= 1
+            if hit_x:
+                arrow.vx = -arrow.vx
+                next_x = prev_x + arrow.vx * dt
+            if hit_y:
+                arrow.vy = -arrow.vy
+                next_y = prev_y + arrow.vy * dt
+            if _segment_hits_any(prev_x, prev_y, next_x, next_y, walls):
+                arrow.alive = False
+                continue
+            arrow.x, arrow.y = next_x, next_y
+        else:
+            arrow.x, arrow.y = next_x, next_y
+            if (
+                arrow.remaining_range <= 0.0
+                or not (0.0 <= arrow.x <= PLAYFIELD_W and 0.0 <= arrow.y <= PLAYFIELD_H)
+                or _segment_hits_any(prev_x, prev_y, arrow.x, arrow.y, walls)
+            ):
+                arrow.alive = False
+                continue
         if _dist_sq(arrow.x, arrow.y, player.x, player.y) <= (PLAYER_RADIUS + 3.0) ** 2:
             arrow.alive = False
             if player.invuln_timer <= 0.0:
@@ -618,20 +652,20 @@ def step_room_simulation(
             drop.collected = True
             player.runes[drop.rune_type] += 1
             events.runes_collected.append(drop.rune_type)
+            if drop.spell_id:
+                events.spell_runes_collected.append(drop.spell_id)
             player.score += 150
 
     room.active_runes[:] = [r for r in room.active_runes if not r.collected and r.ttl > 0.0]
 
-    if (
-        room.warlock is not None
-        and not room.warlock.defeated
-        and _dist_sq(player.x, player.y, room.warlock.x, room.warlock.y) <= (PLAYER_RADIUS + 14.0) ** 2
-    ):
+    if room.warlock is not None and not room.warlock.defeated:
         player_tier = int(weapon_stats.get("tier", 1))
-        if warlock_retreats(room.warlock, player_tier):
-            _retreat_warlock(room.warlock, player, walls, dt)
-        else:
-            events.triggered_warlock = room.warlock
+        _step_warlock_ai(room, room.warlock, player, player_tier, walls, rng, dt)
+        if _dist_sq(player.x, player.y, room.warlock.x, room.warlock.y) <= (PLAYER_RADIUS + 14.0) ** 2:
+            if warlock_retreats(room.warlock, player_tier):
+                _retreat_warlock(room.warlock, player, walls, dt)
+            else:
+                events.triggered_warlock = room.warlock
 
     return events
 
@@ -651,6 +685,180 @@ def _pull_crystal_toward_player(crystal, player, walls, dt: float) -> None:
         crystal.x = nx
     elif not _point_in_any_rect(crystal.x, ny, walls):
         crystal.y = ny
+
+
+def _step_warlock_ai(
+    room: RoomState,
+    warlock: Warlock,
+    player: PlayerSimState,
+    player_tier: int,
+    walls: list[tuple[float, float, float, float]],
+    rng: random.Random,
+    dt: float,
+) -> None:
+    dx = player.x - warlock.x
+    dy = player.y - warlock.y
+    dist = math.hypot(dx, dy)
+    retreating = warlock_retreats(warlock, player_tier)
+
+    # Movement: evade if outmatched and player is near; otherwise roam/strafe slowly
+    if retreating and dist < 135.0:
+        _retreat_warlock(warlock, player, walls, dt)
+    else:
+        warlock.move_timer -= dt
+        if warlock.move_timer <= 0.0:
+            warlock.move_timer = rng.uniform(1.1, 2.2)
+            if dist > 1e-4 and dist < 240.0 and player.foolsbane_timer <= 0.0:
+                ux, uy = dx / dist, dy / dist
+                if dist < 85.0:
+                    # Keep slight spacing so Mervyn must press in for the ritual
+                    warlock.move_dir_x, warlock.move_dir_y = -ux, -uy
+                else:
+                    # Strafe tangentially around the chamber
+                    side = -1.0 if rng.random() < 0.5 else 1.0
+                    warlock.move_dir_x, warlock.move_dir_y = -uy * side, ux * side
+            else:
+                ang = rng.uniform(0.0, math.tau)
+                warlock.move_dir_x, warlock.move_dir_y = math.cos(ang), math.sin(ang)
+
+        # Slow down slightly while charging a spell telegraph
+        spd = WARLOCK_PATROL_SPEED * (0.45 if warlock.cast_telegraph > 0.0 else 1.0)
+        prev_x, prev_y = warlock.x, warlock.y
+        warlock.x, warlock.y = move_circle_with_slide(
+            warlock.x,
+            warlock.y,
+            warlock.move_dir_x * spd * dt,
+            warlock.move_dir_y * spd * dt,
+            14.0,
+            walls,
+        )
+        warlock.x = max(WALL_MARGIN + 14.0, min(PLAYFIELD_W - WALL_MARGIN - 14.0, warlock.x))
+        warlock.y = max(WALL_MARGIN + 14.0, min(PLAYFIELD_H - WALL_MARGIN - 14.0, warlock.y))
+        if math.hypot(warlock.x - prev_x, warlock.y - prev_y) < spd * dt * 0.25:
+            warlock.move_timer = 0.0
+
+    # Ranged arcane spell casting with visual wind-up telegraph
+    if player.foolsbane_timer > 0.0:
+        warlock.cast_telegraph = 0.0
+        return
+
+    has_los = (
+        26.0 <= dist <= 270.0
+        and not _segment_hits_any(warlock.x, warlock.y, player.x, player.y, walls)
+    )
+
+    if warlock.cast_telegraph > 0.0:
+        warlock.cast_telegraph -= dt
+        if warlock.cast_telegraph <= 0.0:
+            warlock.cast_telegraph = 0.0
+            if dist > 1e-4 and not _segment_hits_any(warlock.x, warlock.y, player.x, player.y, walls):
+                bolt_speed = 175.0 + min(5, warlock.tier) * 10.0
+                bolt_damage = 9.0 + warlock.tier * 2.5
+                ux, uy = dx / dist, dy / dist
+                base_ang = math.atan2(uy, ux)
+                tier = max(1, warlock.tier)
+                volley_idx = warlock.warlock_id + int(warlock.move_timer * 10.0)
+
+                def _emit_bolt(
+                    ang: float,
+                    spd: float = bolt_speed,
+                    dmg: float = bolt_damage,
+                    rng_dist: float = 310.0,
+                    kind: str = "warlock_bolt",
+                    bounces: int = 0,
+                    turn: float = 0.0,
+                    ox: float = 0.0,
+                    oy: float = 0.0,
+                ) -> None:
+                    vx = math.cos(ang) * spd
+                    vy = math.sin(ang) * spd
+                    sx = warlock.x + math.cos(ang) * 14.0 + ox
+                    sy = warlock.y + math.sin(ang) * 14.0 + oy
+                    if not _segment_hits_any(warlock.x, warlock.y, sx, sy, walls):
+                        room.enemy_projectiles.append(
+                            EnemyProjectile(
+                                x=sx,
+                                y=sy,
+                                vx=vx,
+                                vy=vy,
+                                damage=dmg,
+                                remaining_range=rng_dist,
+                                kind=kind,
+                                bounces_left=bounces,
+                                turn_rate=turn,
+                            )
+                        )
+
+                if tier == 1:
+                    # Tier 1: Classic single arcane bolt
+                    _emit_bolt(base_ang, kind="warlock_bolt")
+                elif tier == 2:
+                    # Tier 2: Twin parallel bolts (mirrors Mervyn's Twin spell)
+                    px, py = -uy * 6.0, ux * 6.0
+                    _emit_bolt(base_ang, dmg=bolt_damage * 0.75, kind="warlock_twin", ox=px, oy=py)
+                    _emit_bolt(base_ang, dmg=bolt_damage * 0.75, kind="warlock_twin", ox=-px, oy=-py)
+                elif tier == 3:
+                    # Tier 3: 3-way fan spread
+                    for spread in (-0.30, 0.0, 0.30):
+                        _emit_bolt(base_ang + spread, dmg=bolt_damage * 0.7, kind="warlock_spread")
+                elif tier == 4:
+                    # Tier 4: Dual wall-ricochet spheres
+                    for spread in (-0.22, 0.22):
+                        _emit_bolt(
+                            base_ang + spread,
+                            spd=bolt_speed * 0.92,
+                            dmg=bolt_damage * 0.75,
+                            rng_dist=460.0,
+                            kind="warlock_ricochet",
+                            bounces=3,
+                        )
+                elif tier == 5:
+                    # Tier 5: Seeking homing arcane missile
+                    _emit_bolt(
+                        base_ang,
+                        spd=bolt_speed * 0.85,
+                        dmg=bolt_damage * 0.9,
+                        rng_dist=360.0,
+                        kind="warlock_homing",
+                        turn=2.4,
+                    )
+                elif tier == 6:
+                    # Tier 6: 8-way radial nova burst
+                    for k in range(8):
+                        _emit_bolt(
+                            base_ang + k * (math.pi / 4.0),
+                            spd=bolt_speed * 0.85,
+                            dmg=bolt_damage * 0.65,
+                            rng_dist=260.0,
+                            kind="warlock_nova",
+                        )
+                else:
+                    # Tier 7-8 Archmages: Alternate twin homing bolts and 6-way ricochet star
+                    if volley_idx % 2 == 0:
+                        for spread in (-0.35, 0.35):
+                            _emit_bolt(
+                                base_ang + spread,
+                                spd=bolt_speed * 0.88,
+                                dmg=bolt_damage * 0.75,
+                                rng_dist=380.0,
+                                kind="warlock_homing",
+                                turn=2.6,
+                            )
+                    else:
+                        for k in range(6):
+                            _emit_bolt(
+                                base_ang + k * (math.pi / 3.0),
+                                spd=bolt_speed * 0.9,
+                                dmg=bolt_damage * 0.65,
+                                rng_dist=440.0,
+                                kind="warlock_ricochet",
+                                bounces=2,
+                            )
+            warlock.attack_cooldown = max(1.45, 2.55 - warlock.tier * 0.14)
+    else:
+        warlock.attack_cooldown = max(0.0, warlock.attack_cooldown - dt)
+        if warlock.attack_cooldown <= 0.0 and has_los:
+            warlock.cast_telegraph = WARLOCK_CAST_WINDUP
 
 
 def _retreat_warlock(warlock, player, walls, dt: float) -> None:

@@ -175,6 +175,9 @@ class EnemyProjectile:
     damage: float
     remaining_range: float
     alive: bool = True
+    kind: str = "arrow"
+    bounces_left: int = 0
+    turn_rate: float = 0.0
 
 
 @dataclass(slots=True)
@@ -188,6 +191,11 @@ class Warlock:
     ritual_duration: float
     defeated: bool = False
     kind: str = "WIZARD"
+    attack_cooldown: float = 1.6
+    cast_telegraph: float = 0.0
+    move_timer: float = 0.0
+    move_dir_x: float = 0.0
+    move_dir_y: float = 0.0
 
 
 @dataclass(slots=True)
@@ -199,6 +207,7 @@ class ActiveRuneDrop:
     vy: float
     ttl: float = 10.0
     collected: bool = False
+    spell_id: str | None = None
 
 
 @dataclass(slots=True)

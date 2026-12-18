@@ -1078,7 +1078,7 @@ class GameApp:
         if self.mode not in ("EXPLORE", "RITUAL", "MINIMAP"):
             return False
         ch = getattr(event, "unicode", "")
-        if not ch or not ch.isalpha():
+        if not ch or not ch.isalnum():
             return False
         self._cheat_buffer = (self._cheat_buffer + ch.upper())[-16:]
 
@@ -1152,6 +1152,65 @@ class GameApp:
             self.sound.play_sfx("glyph_activate")
             self._set_banner("CHEAT: MAX TIER 8 SPELLS")
             return True
+
+        if self._cheat_buffer.endswith("WARLOCK"):
+            self._cheat_buffer = ""
+            if self.mode == "MINIMAP":
+                self.mode = "EXPLORE"
+                self._sync_audio_track()
+            self.is_cheat = True
+            lvl = self.current_level
+            w_rooms = [
+                (c, r)
+                for c, r in lvl.rooms.items()
+                if r.warlock is not None and not r.warlock.defeated
+            ]
+            if w_rooms:
+                dest_coord, dest_room = w_rooms[0]
+                dest_room.explored = True
+                self.player.room_coord = dest_coord
+                self.player.x = PLAYFIELD_W * 0.5
+                self.player.y = PLAYFIELD_H - 48.0
+                self.projectiles.clear()
+                self._refresh_minimap()
+                self.sound.play_sfx("glyph_activate")
+                self._set_banner(f"CHEAT: WARPED TO {dest_room.warlock.name.upper()}")
+            else:
+                self._set_banner("CHEAT: NO ACTIVE WARLOCKS ON FLOOR")
+            return True
+
+        for lvl_num in range(1, 9):
+            code = f"LEVEL{lvl_num}"
+            if self._cheat_buffer.endswith(code):
+                self._cheat_buffer = ""
+                if self.mode == "MINIMAP":
+                    self.mode = "EXPLORE"
+                    self._sync_audio_track()
+                self.is_cheat = True
+                target_idx = min(lvl_num - 1, max(self.levels.keys()))
+                self.current_level_idx = target_idx
+                dest_level = self.current_level
+                w_rooms = [
+                    (c, r)
+                    for c, r in dest_level.rooms.items()
+                    if r.warlock is not None and not r.warlock.defeated
+                ]
+                if w_rooms:
+                    dest_coord, dest_room = w_rooms[0]
+                    self.player.x = PLAYFIELD_W * 0.5
+                    self.player.y = PLAYFIELD_H - 48.0
+                else:
+                    dest_coord = dest_level.spawn_coord
+                    dest_room = dest_level.rooms[dest_coord]
+                    self.player.x = PLAYFIELD_W * 0.5
+                    self.player.y = PLAYFIELD_H * 0.5
+                dest_room.explored = True
+                self.player.room_coord = dest_coord
+                self.projectiles.clear()
+                self._refresh_minimap()
+                self.sound.play_sfx("glyph_activate")
+                self._set_banner(f"CHEAT: TELEPORTED TO FLOOR {target_idx + 1}")
+                return True
 
         return False
 
@@ -1747,9 +1806,19 @@ class GameApp:
         if events.runes_collected:
             self.sound.play_sfx("pickup_item")
             self._spawn_burst(self.player.x, self.player.y, (248, 216, 64), count=10, speed=70.0)
+            learned_names: list[str] = []
+            for sid in getattr(events, "spell_runes_collected", []):
+                if sid in self.spells_db and sid not in self.loadout.unlocked:
+                    self.loadout.unlocked.add(sid)
+                    learned_names.append(self.spells_db[sid]["name"].upper())
+            if learned_names:
+                label = f"LEARNED {learned_names[0]} RUNE!"
+                self._set_banner(label)
+            else:
+                label = f"+{len(events.runes_collected)} RUNE"
             self._spawn_popup(
                 self.player.x, self.player.y - 18.0,
-                f"+{len(events.runes_collected)} RUNE", (248, 216, 64),
+                label, (248, 216, 64),
             )
         if events.minions_killed > 0:
             self.sound.play_sfx("enemy_defeat")
@@ -1869,7 +1938,14 @@ class GameApp:
             return
         self.sound.play_sfx("ritual_win")
         room = self.current_level.rooms[self.player.room_coord]
-        scatter_warlock_runes(room, self.ritual.warlock.x, self.ritual.warlock.y, self.rng)
+        scatter_warlock_runes(
+            room,
+            self.ritual.warlock.x,
+            self.ritual.warlock.y,
+            self.rng,
+            warlock_tier=self.ritual.warlock.tier,
+            spells_db=self.spells_db,
+        )
         self.player.score += self.combo.scaled_points(500 * self.ritual.warlock.tier)
         if self.combo.register_banish():
             self.sound.play_combo_step(self.combo.chime_level())
@@ -2677,7 +2753,7 @@ class GameApp:
         self.screen.set_at((dx + 1, dy - 1), (255, 248, 140))
 
     def _draw_cheat_help_popup(self) -> None:
-        panel = pygame.Rect((LOGICAL_W - 430) // 2, (LOGICAL_H - 166) // 2, 430, 166)
+        panel = pygame.Rect((LOGICAL_W - 520) // 2, (LOGICAL_H - 214) // 2, 520, 214)
         shadow = panel.move(4, 4)
         pygame.draw.rect(self.screen, (8, 10, 16), shadow)
         pygame.draw.rect(self.screen, (18, 22, 34), panel)
@@ -2692,13 +2768,15 @@ class GameApp:
             ("RUNES / ARCANA", "Grant +10 of all four colored runes"),
             ("BANISH", "Clear room or win active Warlock ritual"),
             ("MAXOUT / GRIMOIRE", "Equip all Tier 8 spells across schools"),
+            ("LEVEL1 - LEVEL8", "Teleport to floor at an active Warlock"),
+            ("WARLOCK", "Jump to an active Warlock on this floor"),
         )
         y = panel.y + 38
         for code, desc in entries:
             code_img = self.font_sm.render(code, True, (96, 228, 248))
             desc_img = self.font_sm.render(f"- {desc}", True, (220, 226, 238))
             self.screen.blit(code_img, (panel.x + 16, y))
-            self.screen.blit(desc_img, (panel.x + 156, y))
+            self.screen.blit(desc_img, (panel.x + 168, y))
             y += 22
 
         hint = self.font_sm.render(
@@ -2777,7 +2855,7 @@ class GameApp:
         for drop in room.active_runes:
             if drop.collected or rune_blink_hidden(drop.ttl, self.ticks):
                 continue
-            spr = self.sprites.get_rune_sprite(drop.rune_type)
+            spr = self.sprites.get_spell_rune_sprite(getattr(drop, "spell_id", None), drop.rune_type)
             self.screen.blit(spr, spr.get_rect(center=(int(drop.x), int(drop.y))))
 
         if self.is_practice:
@@ -2855,6 +2933,12 @@ class GameApp:
                     )
                 ),
             )
+            if getattr(room.warlock, "cast_telegraph", 0.0) > 0.0:
+                pulse = 8 + int((self.ticks % 6) * 1.5)
+                cx = int(room.warlock.x)
+                cy = int(self._entity_foot_y(room.warlock.y) - wh * 0.55)
+                pygame.draw.circle(self.screen, (232, 72, 168), (cx, cy), pulse, 2)
+                pygame.draw.circle(self.screen, (255, 224, 144), (cx, cy), max(2, pulse // 2))
 
         attacking = self.ticks < self.muzzle_flash_until
         self._draw_aura_rings()
@@ -2906,11 +2990,30 @@ class GameApp:
         for arrow in room.enemy_projectiles:
             spd = math.hypot(arrow.vx, arrow.vy) or 1.0
             ux, uy = arrow.vx / spd, arrow.vy / spd
-            tip_x, tip_y = int(arrow.x + ux * 6.0), int(arrow.y + uy * 6.0)
-            tail_x, tail_y = int(arrow.x - ux * 6.0), int(arrow.y - uy * 6.0)
-            pygame.draw.line(self.screen, (184, 128, 64), (tail_x, tail_y), (tip_x, tip_y), 2)
-            pygame.draw.circle(self.screen, (248, 224, 96), (tail_x, tail_y), 2)
-            pygame.draw.circle(self.screen, (232, 240, 248), (tip_x, tip_y), 2)
+            akind = getattr(arrow, "kind", "arrow")
+            if akind.startswith("warlock_"):
+                cx, cy = int(arrow.x), int(arrow.y)
+                tx, ty = int(arrow.x - ux * 8.0), int(arrow.y - uy * 8.0)
+                palette_by_kind = {
+                    "warlock_bolt": ((168, 56, 216), (236, 72, 153), (255, 244, 196), 5),
+                    "warlock_twin": ((56, 152, 248), (112, 224, 255), (240, 252, 255), 4),
+                    "warlock_spread": ((44, 184, 96), (112, 244, 144), (244, 255, 216), 4),
+                    "warlock_ricochet": ((232, 128, 32), (252, 208, 64), (255, 252, 224), 5),
+                    "warlock_homing": ((216, 40, 72), (255, 96, 144), (255, 236, 184), 5),
+                    "warlock_nova": ((144, 72, 248), (208, 136, 255), (255, 248, 255), 4),
+                }
+                trail_c, outer_c, core_c, rad = palette_by_kind.get(
+                    akind, ((168, 56, 216), (236, 72, 153), (255, 244, 196), 5)
+                )
+                pygame.draw.line(self.screen, trail_c, (tx, ty), (cx, cy), 3)
+                pygame.draw.circle(self.screen, outer_c, (cx, cy), rad)
+                pygame.draw.circle(self.screen, core_c, (cx, cy), 2)
+            else:
+                tip_x, tip_y = int(arrow.x + ux * 6.0), int(arrow.y + uy * 6.0)
+                tail_x, tail_y = int(arrow.x - ux * 6.0), int(arrow.y - uy * 6.0)
+                pygame.draw.line(self.screen, (184, 128, 64), (tail_x, tail_y), (tip_x, tip_y), 2)
+                pygame.draw.circle(self.screen, (248, 224, 96), (tail_x, tail_y), 2)
+                pygame.draw.circle(self.screen, (232, 240, 248), (tip_x, tip_y), 2)
 
         if self.ticks < self.muzzle_flash_until:
             flash = self.sprites.get_cast_flash(p_tier)
@@ -2952,7 +3055,12 @@ class GameApp:
             self.overlays.draw_ritual(self.screen, self.ritual, self.sprites, self.ticks)
         elif self.mode == "SORCERY":
             self.overlays.draw_sorcery(
-                self.screen, self.loadout, self.player, self.sorcery_cat_idx, self.sorcery_tier_idx
+                self.screen,
+                self.loadout,
+                self.player,
+                self.sorcery_cat_idx,
+                self.sorcery_tier_idx,
+                sprites=self.sprites,
             )
             save_hint = self.font_sm.render("[F5] SAVE QUEST   [F9] LOAD QUEST", True, (248, 216, 64))
             self.screen.blit(save_hint, save_hint.get_rect(centerx=240, y=322))

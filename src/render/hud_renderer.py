@@ -80,7 +80,9 @@ class HudRenderer:
 
         pwr = loadout.get_spell("power")
         self._text(surface, "POWER:", x0, 64, (160, 168, 188))
-        self._text(surface, pwr["name"].upper(), x0, 77, (248, 216, 64))
+        pwr_icon = self.sprites.get_spell_rune_sprite(pwr["id"], "GREEN")
+        surface.blit(pwr_icon, (x0, 76))
+        self._text(surface, pwr["name"].upper(), x0 + 16, 77, (248, 216, 64))
 
         bar_rect = pygame.Rect(x0, 94, HUD_W - 16, 14)
         pygame.draw.rect(surface, (36, 38, 48), bar_rect)
@@ -106,13 +108,16 @@ class HudRenderer:
 
         pygame.draw.line(surface, (56, 62, 80), (HUD_X + 4, 128), (HUD_X + HUD_W - 4, 128), 1)
 
-        off_name = loadout.get_spell("offensive")["name"].upper()
-        def_name = loadout.get_spell("defensive")["name"].upper()
-        eff_name = loadout.get_spell("effect")["name"].upper()
-
-        self._text(surface, f"OFF: {off_name}", x0, 136, (248, 128, 96))
-        self._text(surface, f"DEF: {def_name}", x0, 152, (96, 200, 248))
-        self._text(surface, f"EFF: {eff_name}", x0, 168, (112, 232, 144))
+        spell_rows = (
+            ("offensive", "RED", 136, (248, 128, 96)),
+            ("defensive", "BLUE", 152, (96, 200, 248)),
+            ("effect", "GOLD", 168, (112, 232, 144)),
+        )
+        for cat, rune_col, ry, text_col in spell_rows:
+            sp = loadout.get_spell(cat)  # type: ignore[arg-type]
+            icon = self.sprites.get_spell_rune_sprite(sp["id"], rune_col)
+            surface.blit(icon, (x0, ry - 1))
+            self._text(surface, sp["name"].upper(), x0 + 16, ry, text_col)
 
         drain = loadout.drain_rating
         drain_colors = {

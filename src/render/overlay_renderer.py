@@ -178,6 +178,7 @@ class OverlayRenderer:
         player: PlayerSimState,
         cat_index: int,
         tier_index: int,
+        sprites: SpriteFactory | None = None,
     ) -> None:
         box = pygame.Rect(28, 24, 424, 312)
         pygame.draw.rect(surface, (16, 22, 34), box)
@@ -212,8 +213,14 @@ class OverlayRenderer:
                 else f"R:{cost['RED']} B:{cost['BLUE']} G:{cost['GREEN']} Au:{cost['GOLD']}"
             )
             color = (96, 232, 136) if is_equipped else ((240, 240, 248) if affordable else (128, 132, 148))
+            text_x = 48
+            if sprites is not None:
+                cat_rune = {"offensive": "RED", "defensive": "BLUE", "power": "GREEN", "effect": "GOLD"}.get(cat, "GOLD")
+                r_spr = sprites.get_spell_rune_sprite(sid, cat_rune)
+                surface.blit(r_spr, r_spr.get_rect(midleft=(46, y + 9)))
+                text_x = 64
             lbl = self.font_sm.render(f"T{sp['tier']} {sp['name']:<13} {cost_str}", True, color)
-            surface.blit(lbl, (48, y + 3))
+            surface.blit(lbl, (text_x, y + 3))
 
         chosen = cat_spells[tier_index % len(cat_spells)]
         desc = self.font_sm.render(chosen["description"][:58], True, (184, 208, 232))

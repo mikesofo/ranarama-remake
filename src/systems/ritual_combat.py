@@ -156,33 +156,66 @@ class RitualSession:
         return self.outcome
 
 
+_CATEGORY_TO_RUNE: dict[str, str] = {
+    "offensive": "RED",
+    "defensive": "BLUE",
+    "power": "GREEN",
+    "effect": "GOLD",
+}
+
+
 def scatter_warlock_runes(
     room: RoomState,
     origin_x: float,
     origin_y: float,
     rng: random.Random,
     ttl: float = 10.0,
+    warlock_tier: int = 1,
+    spells_db: dict[str, dict] | None = None,
 ) -> list[ActiveRuneDrop]:
-    """Spawns 4 runes flying toward the 4 room corners after defeating a Warlock."""
+    """Spawns 4 spell runes flying toward the 4 room corners after defeating a Warlock."""
     corner_targets = [
         (48.0, 48.0),
         (PLAYFIELD_W - 48.0, 48.0),
         (48.0, PLAYFIELD_H - 48.0),
         (PLAYFIELD_W - 48.0, PLAYFIELD_H - 48.0),
     ]
-    chosen_runes = [rng.choice(RUNE_POOL) for _ in range(4)]
+    chosen_pairs: list[tuple[str, str | None]] = []
+    if spells_db:
+        categories = ["offensive", "defensive", "power", "effect"]
+        rng.shuffle(categories)
+        min_t = max(2, warlock_tier)
+        max_t = min(8, warlock_tier + 2)
+        for cat in categories:
+            pool = [
+                sp["id"]
+                for sp in spells_db.values()
+                if sp.get("category") == cat and min_t <= int(sp.get("tier", 1)) <= max_t
+            ]
+            if not pool:
+                pool = [
+                    sp["id"]
+                    for sp in spells_db.values()
+                    if sp.get("category") == cat and int(sp.get("tier", 1)) >= 2
+                ]
+            sid = rng.choice(pool) if pool else None
+            chosen_pairs.append((_CATEGORY_TO_RUNE[cat], sid))
+    else:
+        chosen_pairs = [(rng.choice(RUNE_POOL), None) for _ in range(4)]
+
     drops: list[ActiveRuneDrop] = []
-    for rune_type, (tx, ty) in zip(chosen_runes, corner_targets):
+    for (rune_type, spell_id), (tx, ty) in zip(chosen_pairs, corner_targets):
         vx = (tx - origin_x) * 1.6
         vy = (ty - origin_y) * 1.6
         drops.append(
             ActiveRuneDrop(
-                rune_type=rune_type,
+                rune_type=rune_type,  # type: ignore[arg-type]
                 x=origin_x,
                 y=origin_y,
                 vx=vx,
                 vy=vy,
                 ttl=ttl,
+                spell_id=spell_id,
             )
         )
     room.active_runes.extend(drops)
