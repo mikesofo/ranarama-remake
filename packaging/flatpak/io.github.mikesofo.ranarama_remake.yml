@@ -50,4 +50,4 @@ modules:
     sources:
       - type: archive
         url: https://github.com/mikesofo/ranarama-remake/archive/refs/tags/v1.1.4.tar.gz
-        sha256: 021967ca25ee61e8c68d74bc81aa9601851532438b1ccfe985fa5c050b223e5f
+        sha256: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
