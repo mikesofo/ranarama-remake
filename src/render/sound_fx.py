@@ -2503,8 +2503,12 @@ def _load_track_asset(
                 channels = mixer_info[2]
                 if channels > 1:
                     samples = samples[::channels]
-                if len(samples) != nframes:
+                if abs(len(samples) - nframes) > 2:
                     return None
+                if len(samples) > nframes:
+                    del samples[nframes:]
+                elif len(samples) < nframes:
+                    samples.extend([0] * (nframes - len(samples)))
                 return samples
             finally:
                 if did_init:

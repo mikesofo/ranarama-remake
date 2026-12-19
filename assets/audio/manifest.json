@@ -96,5 +96,5 @@
   "generator": "src.render.sound_fx",
   "sample_rate": 22050,
   "sample_width": 2,
-  "source_sha256": "49ba3454f15ae0322ae10dcc289d8a3571aff83d9507a02559d349cd79b998b4"
+  "source_sha256": "40d6dc0f0326dde22a7647b89677575ae6bd6969b98167ce906fa817b9fe8684"
 }
