@@ -23,7 +23,7 @@ python -m pip install --upgrade pip wheel >/dev/null
 python -m pip install -e . "pyinstaller>=6.10.0" >/dev/null
 
 echo "[3/5] Cleaning previous build artifacts..."
-rm -rf "${PROJECT_ROOT}/build" "${DIST_DIR}"
+rm -rf "${PROJECT_ROOT}/build" "${DIST_DIR}/ranarama-remake" "${DIST_DIR}/Ranarama-x86_64.AppImage"
 
 echo "[4/5] Building standalone Linux ELF executable..."
 pyinstaller --clean --noconfirm "${PROJECT_ROOT}/ranarama.spec"
