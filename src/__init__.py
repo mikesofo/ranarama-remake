@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from importlib import metadata
 
-__version__ = "1.0.0"
+__version__ = "1.1.3"
 
 
 def _version_parts(value: str) -> tuple[int, ...] | None:
