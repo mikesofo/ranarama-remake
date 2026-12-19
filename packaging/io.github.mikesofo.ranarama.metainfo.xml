@@ -3,33 +3,71 @@
   <id>io.github.mikesofo.ranarama</id>
   <name>Ranarama</name>
   <summary>Modern remake of Graftgold 1987 arcade dungeon crawler</summary>
-  <developer id="io.github.mikesofo"><name>Michalis Sofopoulos</name></developer>
-  <metadata_license>CC0-1.0</metadata_license>
+
+  <metadata_license>FSFAP</metadata_license>
   <project_license>MIT</project_license>
-  <description>
-    <p>Modern Python and pygame-ce remake of Graftgold 1987 arcade dungeon crawler Ranarama, featuring procedural multi-level dungeons, four spell schools, Warlock anagram banishment rituals, dual Chiptune and Metal soundtrack suites, and full keyboard and gamepad support.</p>
-  </description>
-  <launchable type="desktop-id">io.github.mikesofo.ranarama.desktop</launchable>
+
+  <developer id="io.github.mikesofo">
+    <name>Michalis Sofopoulos</name>
+  </developer>
+
   <url type="homepage">https://github.com/mikesofo/ranarama-remake</url>
-  <content_rating type="oars-1.1" />
-  <releases>
-    <release version="1.1.3" date="2026-12-19"/>
-    <release version="1.1.2" date="2026-12-19"/>
-    <release version="1.1.0" date="2026-12-18"/>
-    <release version="1.0.0" date="2026-12-17"/>
-  </releases>
-    <screenshots>
+  <url type="bugtracker">https://github.com/mikesofo/ranarama-remake/issues</url>
+
+  <launchable type="desktop-id">io.github.mikesofo.ranarama.desktop</launchable>
+
+  <description>
+    <p>
+      A modern remake of Graftgold's 1987 arcade dungeon crawler, preserving the
+      original spellcasting, room-to-room exploration, and retro presentation while
+      targeting contemporary Linux desktop environments.
+    </p>
+  </description>
+
+  <screenshots>
     <screenshot type="default">
-      <caption>Dungeon exploration and spell combat in Ranarama</caption>
-      <image>https://raw.githubusercontent.com/mikesofo/ranarama-remake/v1.1.2/assets/screenshots/gameplay1.png</image>
+      <caption>Dungeon exploration gameplay</caption>
+      <image>https://raw.githubusercontent.com/mikesofo/ranarama-remake/569b081f8fbc58b637423ead410932bb14a870aa/assets/screenshots/gameplay1.png</image>
     </screenshot>
     <screenshot>
-      <caption>Room progression and enemy encounters</caption>
-      <image>https://raw.githubusercontent.com/mikesofo/ranarama-remake/v1.1.2/assets/screenshots/gameplay2.png</image>
+      <caption>Spellcasting and combat action</caption>
+      <image>https://raw.githubusercontent.com/mikesofo/ranarama-remake/569b081f8fbc58b637423ead410932bb14a870aa/assets/screenshots/gameplay2.png</image>
     </screenshot>
     <screenshot>
-      <caption>Arcade HUD and action gameplay</caption>
-      <image>https://raw.githubusercontent.com/mikesofo/ranarama-remake/v1.1.2/assets/screenshots/gameplay3.png</image>
+      <caption>Room-to-room arcade progression</caption>
+      <image>https://raw.githubusercontent.com/mikesofo/ranarama-remake/569b081f8fbc58b637423ead410932bb14a870aa/assets/screenshots/gameplay3.png</image>
     </screenshot>
   </screenshots>
+
+  <content_rating type="oars-1.1">
+    <content_attribute id="violence-cartoon">mild</content_attribute>
+    <content_attribute id="violence-fantasy">mild</content_attribute>
+  </content_rating>
+
+  <releases>
+    <release version="1.1.3" date="2026-12-19">
+      <description>
+        <p>
+          Added a 2-sample tolerance and padding/trimming for Ogg Vorbis frame-count
+          drift across all 18 tracks, bumped the About dialog version to 1.1.3, and
+          updated the Flatpak build to runtime 26.08.
+        </p>
+      </description>
+    </release>
+    <release version="1.1.2" date="2026-12-19">
+      <description>
+        <p>Packaging and stability updates ahead of 1.1.3.</p>
+      </description>
+    </release>
+    <release version="1.1.0" date="2026-12-18">
+      <description>
+        <p>Feature and audio engine improvements.</p>
+      </description>
+    </release>
+    <release version="1.0.0" date="2026-12-17">
+      <description>
+        <p>Initial release.</p>
+      </description>
+    </release>
+  </releases>
 </component>
