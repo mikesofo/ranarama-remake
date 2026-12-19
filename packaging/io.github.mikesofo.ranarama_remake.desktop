@@ -3,6 +3,6 @@ Type=Application
 Name=Ranarama
 Comment=1987 Arcade Dungeon Crawler Remake
 Exec=ranarama-remake
-Icon=io.github.mikesofo.ranarama
+Icon=io.github.mikesofo.ranarama_remake
 Categories=Game;ArcadeGame;
 Terminal=false

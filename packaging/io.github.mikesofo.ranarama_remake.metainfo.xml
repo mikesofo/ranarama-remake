@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <component type="desktop-application">
-  <id>io.github.mikesofo.ranarama</id>
+  <id>io.github.mikesofo.ranarama_remake</id>
   <name>Ranarama</name>
   <summary>Modern remake of Graftgold 1987 arcade dungeon crawler</summary>
 
@@ -14,7 +14,7 @@
   <url type="homepage">https://github.com/mikesofo/ranarama-remake</url>
   <url type="bugtracker">https://github.com/mikesofo/ranarama-remake/issues</url>
 
-  <launchable type="desktop-id">io.github.mikesofo.ranarama.desktop</launchable>
+  <launchable type="desktop-id">io.github.mikesofo.ranarama_remake.desktop</launchable>
 
   <description>
     <p>
@@ -45,6 +45,14 @@
   </content_rating>
 
   <releases>
+    <release version="1.1.4" date="2026-12-19">
+      <description>
+        <p>
+          Renamed application ID to io.github.mikesofo.ranarama_remake and updated
+          AppStream metadata and screenshots for Flathub packaging.
+        </p>
+      </description>
+    </release>
     <release version="1.1.3" date="2026-12-19">
       <description>
         <p>

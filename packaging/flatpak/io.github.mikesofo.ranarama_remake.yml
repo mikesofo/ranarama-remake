@@ -1,4 +1,4 @@
-id: io.github.mikesofo.ranarama
+id: io.github.mikesofo.ranarama_remake
 runtime: org.freedesktop.Platform
 runtime-version: "26.08"
 sdk: org.freedesktop.Sdk
@@ -44,10 +44,10 @@ modules:
         exec python3 /app/share/ranarama-remake/main.py "$@"
         EOF
       - chmod 755 ${FLATPAK_DEST}/bin/ranarama-remake
-      - install -Dm644 packaging/io.github.mikesofo.ranarama.desktop ${FLATPAK_DEST}/share/applications/io.github.mikesofo.ranarama.desktop
-      - install -Dm644 packaging/io.github.mikesofo.ranarama.metainfo.xml ${FLATPAK_DEST}/share/metainfo/io.github.mikesofo.ranarama.metainfo.xml
-      - install -Dm644 packaging/ranarama-remake.png ${FLATPAK_DEST}/share/icons/hicolor/256x256/apps/io.github.mikesofo.ranarama.png
+      - install -Dm644 packaging/io.github.mikesofo.ranarama_remake.desktop ${FLATPAK_DEST}/share/applications/io.github.mikesofo.ranarama_remake.desktop
+      - install -Dm644 packaging/io.github.mikesofo.ranarama_remake.metainfo.xml ${FLATPAK_DEST}/share/metainfo/io.github.mikesofo.ranarama_remake.metainfo.xml
+      - install -Dm644 packaging/io.github.mikesofo.ranarama_remake.png ${FLATPAK_DEST}/share/icons/hicolor/256x256/apps/io.github.mikesofo.ranarama_remake.png
     sources:
       - type: archive
-        url: https://github.com/mikesofo/ranarama-remake/archive/refs/tags/v1.1.3.tar.gz
+        url: https://github.com/mikesofo/ranarama-remake/archive/refs/tags/v1.1.4.tar.gz
         sha256: 021967ca25ee61e8c68d74bc81aa9601851532438b1ccfe985fa5c050b223e5f
